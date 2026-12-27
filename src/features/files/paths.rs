@@ -1,4 +1,4 @@
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 use crate::shared::workspace::disk_spelling;
 use crate::shared::workspace::{is_link, normalized};
 use anyhow::{Context, Result, ensure};
@@ -29,7 +29,7 @@ pub fn safe_path(root: &Path, input: &str) -> Result<String> {
 
 pub fn explicit_path(root: &Path, input: &str) -> Result<String> {
     let relative = safe_path(root, input)?;
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     if root.join(&relative).try_exists()? {
         return disk_spelling(root, &relative);
     }

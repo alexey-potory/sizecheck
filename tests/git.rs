@@ -169,9 +169,8 @@ fn staged_rename_with_two_matching_destinations_leaves_both_for_review() {
     assert_eq!(result["summary"]["review_required"], 2);
 }
 
-#[cfg(windows)]
 #[test]
-fn windows_case_only_rename_moves_the_approval_to_the_disk_spelling() {
+fn case_only_rename_moves_the_approval_to_the_disk_spelling() {
     let root = tempfile::tempdir().unwrap();
     let root = root.path();
     init(root);
@@ -270,7 +269,7 @@ fn revoke_accepts_the_destination_of_an_uncommitted_rename() {
         git(root, &["commit", "-qm", "Initial"]);
         git(root, &["mv", "old.rs", new_path]);
         let result = check(root, &["revoke", new_path], 0);
-        assert_eq!(result["revoked"], true);
+        assert_eq!(result["revoked"], true, "rename destination {new_path}");
         assert_eq!(
             check(root, &["list-approvals"], 0)["approvals"],
             serde_json::json!([])

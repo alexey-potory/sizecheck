@@ -35,7 +35,6 @@ fn unknown_source_encoding_is_reported_but_binary_files_are_skipped() {
     assert_eq!(result["status"], "incomplete");
 }
 
-#[cfg(windows)]
 #[test]
 fn explicit_file_spelling_uses_the_same_approval_as_project_scans() {
     let dir = tempdir().unwrap();

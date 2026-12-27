@@ -5,7 +5,7 @@ use std::{
     path::Path,
 };
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 use crate::shared::workspace::disk_spelling;
 use crate::shared::workspace::{Source, Worktree};
 
@@ -76,7 +76,7 @@ pub fn working_renames(root: &Path, eligible: impl Fn(&str) -> bool) -> Result<V
         {
             continue;
         }
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         if root.join(&old).try_exists()? {
             new_paths.insert(disk_spelling(root, &old)?);
         }

@@ -63,7 +63,7 @@ impl Source for Worktree<'_> {
         match absolute.symlink_metadata() {
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
             Err(error) => Err(error).with_context(|| format!("Cannot inspect '{path}'")),
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             Ok(metadata) if !is_link(&metadata) => Ok(disk_spelling(self.root, path)? == path),
             Ok(_) => Ok(true),
         }
@@ -90,7 +90,7 @@ fn inspect(path: &Path) -> Result<Stamp> {
     })
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub fn disk_spelling(root: &Path, path: &str) -> Result<String> {
     let absolute = std::fs::canonicalize(root.join(path))?;
     let base = std::fs::canonicalize(root)?;

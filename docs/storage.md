@@ -19,7 +19,7 @@ Keep the original reviewed size, current ceiling, threshold at review, reviewer 
 - Use the original file in Git HEAD to verify a rename. Transfer an exception only if the original path is gone, exactly one new path matches its contents, the source is unambiguous, and the same rule applies. A copy gets no exception. If Git history is unavailable or identity is uncertain, evaluate the destination as a new file. The SQLite cache cannot establish a rename.
 - Absence from a partial check does not establish deletion. A failed read cannot establish a smaller size.
 
-Staged checks use the selected Git blob IDs for file contents, ignore rules and rename evidence. Working-tree checks recognize case-only renames on Windows and allow CRLF checkout text to match LF in HEAD when Git normalizes line endings. Review IDs still bind to the exact measured bytes. A pending rename is visible to `explain`, `approve` and `revoke` before a writable check moves the stored entry.
+Staged checks use the selected Git blob IDs for file contents, ignore rules and rename evidence. On Windows and macOS, working-tree checks use the spelling on disk to recognize case-only renames even when the old path still opens the file. They allow CRLF checkout text to match LF in HEAD when Git normalizes line endings. Review IDs still bind to the exact measured bytes. A pending rename is visible to `explain`, `approve` and `revoke` before a writable check moves the stored entry.
 
 ## SQLite schema changes
 
