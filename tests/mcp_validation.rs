@@ -66,6 +66,11 @@ fn other_tools_reject_arguments_outside_their_schema() {
     write_source(project.path(), "sample.rs");
     let mut mcp = McpClient::start(project.path());
     for (name, args) in [
+        ("diff", json!({})),
+        ("diff", json!({"base":"   "})),
+        ("diff", json!({"base":"HEAD", "target":null})),
+        ("diff", json!({"base":"HEAD", "growth":"true"})),
+        ("diff", json!({"base":"HEAD", "read_only":false})),
         ("explain", json!({"path":"sample.rs","extra":false})),
         ("explain", json!({"path":null})),
         ("doctor", json!({"extra":false})),

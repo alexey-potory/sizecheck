@@ -1,5 +1,6 @@
 mod check;
 pub mod cli;
+mod diff;
 mod maintenance;
 mod mcp;
 mod request;
@@ -67,7 +68,7 @@ enum Caller {
 
 fn invoke(root: &Path, request: &Request, caller: Caller) -> Result<Value> {
     use Request::*;
-    if !matches!(request, Setup { .. } | Unsetup { .. }) {
+    if !matches!(request, Setup { .. } | Unsetup { .. } | Diff(_)) {
         check_storage(root)?;
     }
     match request {
@@ -93,6 +94,7 @@ fn invoke(root: &Path, request: &Request, caller: Caller) -> Result<Value> {
         } => maintenance::init(root, *codex, *confirmed, profile.as_deref()),
         Profiles => Ok(Config::load(root)?.profiles()),
         Doctor => maintenance::doctor(root),
+        Diff(args) => Ok(diff::run(root, args)),
         Check(args) => {
             let mode = if args.read_only
                 || matches!(args.scope, Scope::Staged)

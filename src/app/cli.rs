@@ -7,15 +7,14 @@ use serde_json::{Value, json};
 
 use super::{
     Caller, invoke, mcp,
-    request::{
-        ApprovalItem, ApprovalRequest, CheckRequest, ListRequest, Request, ReviewRequest,
-        path_scope,
-    },
+    request::{CheckRequest, DiffRequest, ListRequest, Request, path_scope},
     root,
 };
 use crate::features::files::Scope;
 
+mod approve;
 mod output;
+use approve::ApproveArgs;
 
 #[derive(Parser)]
 #[command(version, about = "Check file sizes and review growth")]
@@ -34,6 +33,21 @@ struct Cli {
 enum Command {
     /// Check the project or a selected scope.
     Check(CheckArgs),
+    /// Compare committed sizes and policy from the merge base to the target.
+    Diff {
+        /// Reference branch or commit.
+        #[arg(long)]
+        base: String,
+        /// Commit to review.
+        #[arg(long, default_value = "HEAD")]
+        target: String,
+        /// Also list files that gained code lines, including new files.
+        #[arg(long)]
+        growth: bool,
+        /// Exit with code 1 for new or worsened findings.
+        #[arg(long)]
+        strict: bool,
+    },
     /// Show which rule and exception apply to a file.
     Explain { path: String },
     /// Keep a file at its reviewed size.
@@ -127,20 +141,6 @@ struct CheckArgs {
     summary_only: bool,
 }
 
-#[derive(Args)]
-struct ApproveArgs {
-    /// File to measure and approve. Use --review-id to approve a specific review.
-    #[arg(required_unless_present_any = ["review_id", "batch"], conflicts_with_all = ["review_id", "batch"])]
-    path: Option<String>,
-    #[arg(long, conflicts_with = "batch")]
-    review_id: Option<String>,
-    #[arg(long, required_unless_present = "batch", conflicts_with = "batch")]
-    reason: Option<String>,
-    /// Read a JSON array of reviews with a review_id and reason for each file.
-    #[arg(long)]
-    batch: Option<PathBuf>,
-}
-
 pub async fn run() -> Result<u8> {
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
@@ -172,6 +172,19 @@ pub async fn run() -> Result<u8> {
 impl Command {
     fn request(self) -> Result<(Request, bool)> {
         let request = match self {
+            Self::Diff {
+                base,
+                target,
+                growth,
+                strict,
+            } => {
+                let request = DiffRequest {
+                    base: required(base, "base")?,
+                    target: required(target, "target")?,
+                    growth,
+                };
+                return Ok((Request::Diff(request), strict));
+            }
             Self::Check(args) => {
                 let scope = if args.staged {
                     Scope::Staged
@@ -231,51 +244,6 @@ impl Command {
             Self::Serve => unreachable!("serve has a separate entry point"),
         };
         Ok((request, false))
-    }
-}
-
-impl ApproveArgs {
-    fn request(self) -> Result<ApprovalRequest> {
-        if let Some(path) = self.batch {
-            let contents = std::fs::read(&path)
-                .with_context(|| format!("Cannot read batch file '{}'", path.display()))?;
-            let reviews: Vec<Value> = serde_json::from_slice(&contents)
-                .with_context(|| format!("Cannot parse batch file '{}'", path.display()))?;
-            ensure!(!reviews.is_empty(), "Provide at least one review.");
-            let items = reviews
-                .into_iter()
-                .map(|value| {
-                    let review_id = value
-                        .get("review_id")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned);
-                    match ReviewRequest::from_item(value) {
-                        Ok(review) => ApprovalItem::Review(review),
-                        Err(error) => ApprovalItem::Invalid {
-                            review_id,
-                            message: format!("Invalid approval batch item. {error}"),
-                        },
-                    }
-                })
-                .collect();
-            return Ok(ApprovalRequest::Batch(items));
-        }
-
-        let reason = required(
-            self.reason.context("Provide an approval reason.")?,
-            "reason",
-        )?;
-        if let Some(path) = self.path {
-            return Ok(ApprovalRequest::Path {
-                path: required(path, "path")?,
-                reason,
-            });
-        }
-        let review_id = required(
-            self.review_id.context("Provide a file or a review ID.")?,
-            "review_id",
-        )?;
-        Ok(ApprovalRequest::Review(ReviewRequest { review_id, reason }))
     }
 }
 

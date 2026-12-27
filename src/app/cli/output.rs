@@ -3,6 +3,10 @@ use anyhow::Result;
 use serde_json::Value;
 
 pub(super) fn print(request: &Request, result: &Value) -> Result<()> {
+    if matches!(request, Request::Diff(_)) {
+        print_diff(result);
+        return Ok(());
+    }
     if matches!(request, Request::Check(_) | Request::Baseline { .. }) {
         return print_check(result);
     }
@@ -40,6 +44,108 @@ pub(super) fn print(request: &Request, result: &Value) -> Result<()> {
         println!("{}", serde_json::to_string_pretty(result)?);
     }
     Ok(())
+}
+
+fn print_diff(result: &Value) {
+    if let Some(message) = result["message"].as_str() {
+        eprintln!("Incomplete comparison. {message}");
+        return;
+    }
+    println!(
+        "Merge base {:.12} -> {:.12} (reference {:.12}).",
+        result["merge_base"].as_str().unwrap_or_default(),
+        result["target"].as_str().unwrap_or_default(),
+        result["base"].as_str().unwrap_or_default()
+    );
+    let s = &result["summary"];
+    println!(
+        "Compared {} files. {} new, {} worsened, {} unchanged, {} improved, {} resolved. {} errors.",
+        s["compared"],
+        s["new"],
+        s["worsened"],
+        s["unchanged"],
+        s["improved"],
+        s["resolved"],
+        s["errors"]
+    );
+    let rows = |key: &str| result[key].as_array().into_iter().flatten();
+    for row in rows("findings") {
+        let before = assessment(row, "before");
+        let after = assessment(row, "after");
+        println!(
+            "  {}  {}  {before} -> {after}",
+            row["change"].as_str().unwrap_or_default(),
+            display_path(row)
+        );
+    }
+    for file in rows("policy_files") {
+        println!("Policy file changed  {}", file.as_str().unwrap_or_default());
+    }
+    let mode = &result["approval_mode"];
+    if mode.is_object() {
+        println!("MCP approval mode  {} -> {}", mode["before"], mode["after"]);
+    }
+    for row in rows("policy_changes") {
+        let effects = row["effects"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(", ");
+        let before = assessment(row, "before");
+        let old = assessment(row, "under_base_policy");
+        let new = assessment(row, "after");
+        println!("  {effects}  {}  {before} -> {new}", display_path(row));
+        println!("    Target under previous policy  {old}");
+        for side in ["before", "after"] {
+            let entry = &row["approval"][side];
+            if entry.is_object() {
+                println!(
+                    "    {side}  {} ceiling {}  {}",
+                    entry["approved_by"], entry["ceiling"], entry["reason"]
+                );
+            }
+        }
+    }
+    for row in rows("growth") {
+        println!(
+            "  +{} lines  {}  {} -> {}",
+            row["delta"],
+            display_path(row),
+            row["before"],
+            row["after"]
+        );
+    }
+    for row in rows("errors") {
+        eprintln!(
+            "Cannot compare '{}'. {}",
+            display_path(row),
+            row["message"].as_str().unwrap_or_default()
+        );
+    }
+}
+
+fn display_path(row: &Value) -> String {
+    let path = row["path"].as_str().unwrap_or_default();
+    match row["previous_path"].as_str() {
+        Some(old) => format!("{old} -> {path}"),
+        None => path.to_owned(),
+    }
+}
+
+fn assessment(row: &Value, side: &str) -> String {
+    let value = &row[side];
+    match value["excess"].as_u64() {
+        None if side == "before" && row["added"] == true => "added".into(),
+        None if side == "after" && row["deleted"] == true => "deleted".into(),
+        None => "excluded".into(),
+        Some(0) => format!("{} lines (limit {})", value["lines"], value["limit"]),
+        Some(excess) => format!(
+            "{} lines (limit {}, {excess} over)",
+            value["lines"], value["limit"]
+        ),
+    }
 }
 
 fn print_check(result: &Value) -> Result<()> {

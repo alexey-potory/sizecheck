@@ -15,7 +15,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub use git::{git_root, working_renames};
+pub use git::{Tree, git_root, history, working_renames};
 use paths::{excluded, relative_to};
 pub use paths::{explicit_path, safe_path};
 

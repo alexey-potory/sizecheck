@@ -1,7 +1,7 @@
 mod decision;
 
 use anyhow::{Context, Result, ensure};
-pub use decision::{Change, FileReview, Finding, Mode, Outcome, Warning};
+pub use decision::{Change, FileReview, Finding, Mode, Outcome, SizeLimit, Warning};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -70,7 +70,11 @@ impl Book {
         }
         let input = fs::read_to_string(&path)
             .with_context(|| format!("Cannot read '{}'", path.display()))?;
-        let book: Self = toml::from_str(&input)
+        Self::parse(&input)
+    }
+
+    pub fn parse(input: &str) -> Result<Self> {
+        let book: Self = toml::from_str(input)
             .with_context(|| format!("Invalid '{STORE}'. Resolve any conflicts before retrying"))?;
         ensure!(
             book.version == 1,
@@ -78,6 +82,10 @@ impl Book {
             book.version
         );
         for (name, item) in &book.files {
+            ensure!(
+                !name.is_empty() && crate::shared::workspace::normalized(Path::new(name))? == *name,
+                "Invalid path '{name}' in '{STORE}'."
+            );
             ensure!(
                 item.threshold < item.ceiling
                     && item.ceiling <= item.approved_lines

@@ -10,6 +10,7 @@ use language::{detect_language, documentation};
 use measurements::Measurement;
 pub use measurements::Measurements;
 
+#[derive(Clone)]
 pub struct Plan<'a> {
     path: &'a str,
     language: Option<tokei::LanguageType>,

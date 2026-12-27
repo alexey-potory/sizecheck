@@ -24,6 +24,18 @@ pub(super) fn tool(name: ToolName) -> Tool {
         })
     };
     let (description, input, read_only) = match name {
+        ToolName::Diff => (
+            "Compare committed sizes and policy from the Git merge base to the target. Excludes local edits. New and worsened findings require review.",
+            json!({
+                "type": "object", "required": ["base"],
+                "properties": {
+                    "base": { "type": "string", "minLength": 1, "description": "Reference branch or commit." },
+                    "target": { "type": "string", "minLength": 1, "default": "HEAD" },
+                    "growth": { "type": "boolean", "default": false, "description": "List files that gained code lines, including additions." }
+                }
+            }),
+            true,
+        ),
         ToolName::Check => (
             "Check file sizes. A normal check may lower or remove existing exceptions. Use read_only to preview.",
             json!({
@@ -109,6 +121,24 @@ pub(super) fn tool(name: ToolName) -> Tool {
             "message": { "type": "string" }
         }
     });
+    if matches!(name, ToolName::Diff) {
+        let fields = &mut output["properties"];
+        fields["read_only"] = json!({ "const": true });
+        for field in ["base", "merge_base", "target"] {
+            fields[field] = json!({ "type": "string" });
+        }
+        fields["summary"] = json!({ "type": "object" });
+        fields["approval_mode"] = json!({ "type": "object" });
+        for field in [
+            "findings",
+            "policy_changes",
+            "policy_files",
+            "growth",
+            "errors",
+        ] {
+            fields[field] = json!({ "type": "array" });
+        }
+    }
     if matches!(name, ToolName::Check) {
         output["properties"]["read_only"] = json!({ "type": "boolean" });
         output["properties"]["changes_saved"] = json!({ "type": "boolean" });

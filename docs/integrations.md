@@ -54,6 +54,12 @@ exec sizecheck check --staged --read-only
 
 ## Continuous integration
 
+For a pull request, make the base reference and shared history available locally. Replace `origin/main` with the pull request's base branch. This [Git comparison](interfaces.md#git-comparisons) fails on new or worsened findings and incomplete results.
+
+```sh
+sizecheck diff --base origin/main --target HEAD --strict
+```
+
 After checking out the repository and putting the executable on the runner's PATH, run the following command.
 
 ```sh

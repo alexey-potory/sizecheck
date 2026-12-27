@@ -10,6 +10,7 @@ use super::command;
 pub(super) struct Blobs {
     root: PathBuf,
     batch: Option<Batch>,
+    historical: bool,
 }
 
 impl Blobs {
@@ -17,13 +18,28 @@ impl Blobs {
         Self {
             root: root.into(),
             batch: None,
+            historical: false,
+        }
+    }
+
+    pub(super) fn historical(root: &Path) -> Self {
+        Self {
+            historical: true,
+            ..Self::new(root)
         }
     }
 
     pub(super) fn read(&mut self, object: &str) -> Result<Vec<u8>> {
         let mut batch = match self.batch.take() {
             Some(batch) => batch,
-            None => Batch::start(&self.root)?,
+            None => {
+                let command = if self.historical {
+                    super::historical_command(&self.root)
+                } else {
+                    command(&self.root)
+                };
+                Batch::start(&self.root, command)?
+            }
         };
         let bytes = batch.read(object).context("Cannot read Git blob")?;
         self.batch = Some(batch);
@@ -38,8 +54,8 @@ struct Batch {
 }
 
 impl Batch {
-    fn start(root: &Path) -> Result<Self> {
-        let mut child = command(root)
+    fn start(root: &Path, mut command: std::process::Command) -> Result<Self> {
+        let mut child = command
             .args(["cat-file", "--batch"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

@@ -5,6 +5,7 @@ use crate::features::files::Scope;
 
 pub(super) enum Request {
     Check(CheckRequest),
+    Diff(DiffRequest),
     Explain {
         path: String,
     },
@@ -32,6 +33,21 @@ pub(super) enum Request {
     Unsetup {
         global: bool,
     },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct DiffRequest {
+    #[serde(deserialize_with = "nonblank")]
+    pub base: String,
+    #[serde(default = "head", deserialize_with = "nonblank")]
+    pub target: String,
+    #[serde(default)]
+    pub growth: bool,
+}
+
+fn head() -> String {
+    "HEAD".into()
 }
 
 pub(super) struct CheckRequest {

@@ -9,6 +9,26 @@ pub struct FileReview<'a> {
 }
 
 #[derive(Serialize)]
+pub struct SizeLimit {
+    threshold: u64,
+    ceiling: Option<u64>,
+    pub limit: u64,
+}
+
+impl SizeLimit {
+    pub fn new(threshold: u64, entry: Option<&Entry>) -> Self {
+        let ceiling = entry
+            .filter(|item| threshold >= item.threshold)
+            .map(|item| item.ceiling);
+        Self {
+            threshold,
+            ceiling,
+            limit: threshold.max(ceiling.unwrap_or_default()),
+        }
+    }
+}
+
+#[derive(Serialize)]
 pub struct Finding {
     path: String,
     lines: u64,
@@ -91,10 +111,7 @@ impl FileReview<'_> {
             hash,
         } = self.evidence;
         let threshold = rule.threshold;
-        let ceiling = entry
-            .filter(|item| threshold >= item.threshold)
-            .map(|item| item.ceiling);
-        let limit = threshold.max(ceiling.unwrap_or_default());
+        let SizeLimit { ceiling, limit, .. } = SizeLimit::new(threshold, entry);
         if lines <= limit {
             if lines > threshold {
                 return Outcome::Approved;

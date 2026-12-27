@@ -14,6 +14,7 @@ use crate::{
 #[derive(Clone, Copy)]
 pub(super) enum ToolName {
     Check,
+    Diff,
     Explain,
     ListApprovals,
     Doctor,
@@ -22,8 +23,9 @@ pub(super) enum ToolName {
 }
 
 impl ToolName {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Check,
+        Self::Diff,
         Self::Explain,
         Self::ListApprovals,
         Self::Doctor,
@@ -34,6 +36,7 @@ impl ToolName {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Check => "check",
+            Self::Diff => "diff",
             Self::Explain => "explain",
             Self::ListApprovals => "list_approvals",
             Self::Doctor => "doctor",
@@ -55,6 +58,7 @@ impl ToolName {
         let args = Value::Object(arguments);
         Ok(match self {
             Self::Check => Request::Check(decode::<CheckInput>(args)?.try_into()?),
+            Self::Diff => Request::Diff(decode(args)?),
             Self::Explain => Request::Explain {
                 path: decode::<PathInput>(args)?.path,
             },

@@ -45,6 +45,15 @@ sizecheck doctor
 
 The staged scope counts Git index contents using the current project rules and exceptions. For a full CI run use `sizecheck check --strict --read-only --no-cache`. The fast path can miss changes that preserve both modification time and byte size. Use `--no-cache` to force a recount.
 
+To review a branch, replace `origin/main` with its base reference. To review just the last commit, use `HEAD~1`.
+
+```powershell
+sizecheck diff --base origin/main
+sizecheck diff --base HEAD~1 --target HEAD --growth --json
+```
+
+The [Git comparison](docs/interfaces.md#git-comparisons) uses committed code, rules and approvals. It shows new and worsened findings first, then reports improvements and policy effects. Use `--strict` to fail on regressions. Use `--growth` to see which files grew even if they stayed under their limits. The MCP tool is also called `diff`.
+
 After reviewing an oversized file, split it if that improves cohesion. Otherwise record the reason for keeping it together.
 
 ```powershell

@@ -1,7 +1,9 @@
 mod batch;
+mod history;
 mod renames;
 mod staged;
 
+pub use history::{Tree, history};
 pub(super) use renames::Rename;
 pub use renames::working_renames;
 pub(super) use staged::{Staged, staged};
@@ -33,8 +35,19 @@ fn command(dir: &Path) -> Command {
     command
 }
 
+fn historical_command(root: &Path) -> Command {
+    let mut command = command(root);
+    // A partial clone may otherwise write objects while answering a read.
+    command.env("GIT_NO_LAZY_FETCH", "1");
+    command
+}
+
 fn output(dir: &Path, args: &[&str]) -> Result<Output> {
-    command(dir).args(args).output().with_context(|| {
+    run(dir, command(dir), args)
+}
+
+fn run(dir: &Path, mut command: Command, args: &[&str]) -> Result<Output> {
+    command.args(args).output().with_context(|| {
         format!(
             "Cannot run Git in '{}'. Install Git and check PATH",
             dir.display()
@@ -43,7 +56,10 @@ fn output(dir: &Path, args: &[&str]) -> Result<Output> {
 }
 
 fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
-    let result = output(dir, args)?;
+    stdout(dir, args, output(dir, args)?)
+}
+
+fn stdout(dir: &Path, args: &[&str], result: Output) -> Result<Vec<u8>> {
     if !result.status.success() {
         let error = String::from_utf8_lossy(&result.stderr);
         bail!(

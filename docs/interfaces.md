@@ -5,6 +5,7 @@ The CLI and MCP tools use the same [size review rules](size-review.md). The CLI 
 | Tool | Purpose |
 | --- | --- |
 | `check` | Report files that need review and any incomplete measurements. |
+| `diff` | Compare committed file sizes and review policy from a Git merge base to a target. |
 | `explain` | Show a file's counts, applicable rule, exception, and review status. |
 | `approve` | Record a reason for keeping a reviewed file at its measured size. |
 | `revoke` | Withdraw an exception. |
@@ -35,6 +36,48 @@ The optional `warn_at_percent` setting under `[defaults]` enables early warnings
 | Complete, no review required | 0 | 0 |
 | Complete, review required | 0 | 1 |
 | Incomplete or failed | 2 | 2 |
+
+## Git comparisons
+
+Run `sizecheck diff --base origin/main --target HEAD --growth --json` or call the read-only MCP tool `diff` with the following arguments.
+
+```json
+{ "base": "origin/main", "target": "HEAD", "growth": true }
+```
+
+Only `base` is required. The target defaults to `HEAD` and growth reporting is off by default. Use branches, tags or commit IDs available locally. The report identifies the requested `base`, the unique `merge_base` and the `target` by full commit ID. With diverged branches, comparison starts at their common ancestor so changes made only on the base branch stay out of the report.
+
+The command reads tracked regular files within the project root. Each revision supplies its own `.gitignore` files, `.sizecheck/config.toml` and `.sizecheck/approvals.toml`. Missing settings use defaults and missing approvals mean no exceptions. Both revisions use the running executable's counters and built-in profiles. Local edits, staged files and SQLite measurements do not affect the comparison. The command leaves the checkout and project state untouched and never issues a `review_id`.
+
+### Reading the report
+
+The summary counts compared files and findings by change. A finding's `excess` is the number of code lines above the effective limit, including any applicable approval. Only changed files and files affected by policy are compared.
+
+| Change | Meaning |
+| --- | --- |
+| `new` | Only the target exceeds its limit. |
+| `worsened` | Both exceed their limits and the excess grew. |
+| `unchanged` | The file was touched and the same positive excess remains. |
+| `improved` | The excess shrank but remains positive. |
+| `resolved` | Only the original file exceeded its limit. Check for deletion, exclusion or a policy change. |
+
+Each finding has `before` and `after` measurements with code lines, threshold, applicable ceiling, limit and excess. A missing, excluded or binary file has a null measurement. The `added` and `deleted` flags refer to regular files. An exact move with unique content in both trees includes `previous_path`. Ambiguous moves and moves with edits count as deletions and additions. A target approval must be committed at the destination path.
+
+The optional `growth` list shows positive code-line deltas, largest first. Added files start at zero. Existing files need a measured starting size. Growth alone never changes the exit status.
+
+### Reviewing policy
+
+`policy_files` lists changed configuration, approval and Git ignore files. A change to who may approve through MCP appears in `approval_mode`. The `policy_changes` list shows per-file effects of changes to thresholds, inclusion and exceptions, even when the file content stayed the same. Changed exceptions include the old and new records, including origin and reason.
+
+For example, suppose a file grows from 290 to 340 lines while its threshold rises from 300 to 350. Neither endpoint has a finding. The three measurements in the policy row show why.
+
+| Field | Code lines | Limit | Excess |
+| --- | ---: | ---: | ---: |
+| `before` | 290 | 300 | 0 |
+| `under_base_policy` | 340 | 300 | 40 |
+| `after` | 340 | 350 | 0 |
+
+Only new and worsened endpoint findings set `review_required` and cause exit 1 with CLI `--strict`. A complete comparison otherwise exits 0. Unknown revisions, missing or ambiguous merge bases, invalid committed policy and measurement errors give `incomplete` and exit 2. File-level errors include the affected path and preserve other results. For a shallow clone, fetch the base reference and enough history to establish the common ancestor before retrying.
 
 ## Approval requests
 
