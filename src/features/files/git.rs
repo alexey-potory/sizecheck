@@ -72,7 +72,7 @@ fn stdout(dir: &Path, args: &[&str], result: Output) -> Result<Vec<u8>> {
     Ok(result.stdout)
 }
 
-fn head(root: &Path) -> Result<Option<String>> {
+pub(super) fn head(root: &Path) -> Result<Option<String>> {
     let result = output(root, &["rev-parse", "--verify", "--quiet", "HEAD"])?;
     match result.status.code() {
         Some(0) => Ok(Some(String::from_utf8(result.stdout)?.trim().to_owned())),
@@ -105,11 +105,7 @@ fn name_list(data: &[u8], selection: &mut Selection) {
     }
 }
 
-pub(super) fn changed(root: &Path) -> Result<Selection> {
-    changed_from(root, head(root)?.as_deref())
-}
-
-fn changed_from(root: &Path, head: Option<&str>) -> Result<Selection> {
+pub(super) fn changed_from(root: &Path, head: Option<&str>) -> Result<Selection> {
     let mut selection = Selection::default();
     let tracked = if let Some(head) = head {
         git(

@@ -21,10 +21,23 @@ Keep the original reviewed size, current ceiling, threshold at review, reviewer 
 
 Staged checks use the selected Git blob IDs for file contents, ignore rules and rename evidence. Working-tree checks recognize case-only renames on Windows and allow CRLF checkout text to match LF in HEAD when Git normalizes line endings. Review IDs still bind to the exact measured bytes. A pending rename is visible to `explain`, `approve` and `revoke` before a writable check moves the stored entry.
 
+## SQLite schema changes
+
+During prototyping, edit the table definition and queries directly in [cache.rs](../src/features/size/cache.rs). Keep `SCHEMA_VERSION` at `1`. Do not add migrations or support earlier table layouts.
+
+If an existing cache is incompatible, remove only `.sizecheck/local/cache.sqlite` and run `sizecheck check` in the initialized project to rebuild it. Keep the configuration and approvals intact.
+
 ## Local measurements
 
 SQLite stores only the latest measurement for each path. Retain enough information to check content and counting-method compatibility before reusing a count. Never store file contents. Evaluate current rules and exceptions independently of cached counts.
 
-For a compatible counter and language, reuse the count when both file size and modification time match. If either changes, compare a content hash before recounting. An edit that preserves both metadata values can escape detection. Use `sizecheck check --no-cache` to force a recount.
+Each working tree measurement records the current Git HEAD commit ID, or null when Git or HEAD is unavailable. The CLI and MCP resolve HEAD for each check. A partial check updates only the files it measures. A complete writable project check also drops cached paths absent from the selection. Read-only checks never update the cache.
+
+For a compatible counter and language, compare the current HEAD with the one stored for that path.
+
+- If they differ, read the file and verify its content hash even when its byte size and modification time match. Reuse counts only for identical content. Report `previous_lines` as null for this check, including when a forced recount is requested.
+- If they match, including when both are null, reuse counts when both byte size and modification time match. If either changes, compare the content hash before recounting. An edit that preserves both metadata values can escape detection. Use `sizecheck check --no-cache` to force a recount.
+
+For example, after a reset from a 230-line revision to a 340-line revision, the first check reports 340 lines with no previous measurement. After a writable check, another check at the same HEAD reports 340 previous lines. Use `sizecheck diff` to compare committed revisions.
 
 After cache loss, recount files and report previous measurements as unknown. Do not infer a previous measurement from the approved ceiling. For example, after a check at 480 with a ceiling of 450, another check at 480 still requires review even though the measured change is zero.

@@ -89,12 +89,17 @@ pub(super) fn run(
     let mut counter = if staged {
         size::Measurements::uncached()
     } else {
-        size::Measurements::open(root, mode == Mode::Preview, args.no_cache)?
+        size::Measurements::open(
+            root,
+            mode == Mode::Preview,
+            args.no_cache,
+            selected.worktree_head.take(),
+        )?
     };
     let paths = std::mem::take(&mut selected.paths);
     let mut source = selected.into_source(root);
-    for path in paths {
-        let plan = match size::plan(config, &path) {
+    for path in &paths {
+        let plan = match size::plan(config, path) {
             Ok(Some(plan)) => plan,
             Ok(None) => continue,
             Err(error) => {
@@ -111,7 +116,7 @@ pub(super) fn run(
                     book,
                     mode,
                     &mut report.changes,
-                    config.warn_at_percent(&path),
+                    config.warn_at_percent(path),
                 )?;
                 report.record(file.count.cached, outcome);
             }
@@ -121,7 +126,8 @@ pub(super) fn run(
                 .push(json!({"path":path,"code":"measurement_failed","message":format!("{e:#}")})),
         }
     }
-    if matches!(args.scope, Scope::Project) && report.errors.is_empty() {
+    let complete_project = matches!(args.scope, Scope::Project) && report.errors.is_empty();
+    if complete_project {
         let mut obsolete = Vec::new();
         for path in book.files.keys() {
             if !source.exists(path)? {
@@ -136,5 +142,6 @@ pub(super) fn run(
             });
         }
     }
+    counter.finish(complete_project.then_some(&paths))?;
     Ok(report.result(args, mode))
 }

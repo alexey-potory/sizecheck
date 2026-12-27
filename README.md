@@ -43,7 +43,9 @@ sizecheck check --no-cache
 sizecheck doctor
 ```
 
-The staged scope counts Git index contents using the current project rules and exceptions. For a full CI run use `sizecheck check --strict --read-only --no-cache`. The fast path can miss changes that preserve both modification time and byte size. Use `--no-cache` to force a recount.
+The staged scope counts Git index contents using the current project rules and exceptions. For a full CI run use `sizecheck check --strict --read-only --no-cache`.
+
+After a commit, checkout or reset, run `sizecheck check` to check the whole working tree. Each file last measured at a different Git HEAD gets a content hash check before its count can be reused. With the same HEAD or without Git, the fast path can miss edits that preserve both modification time and byte size. Use `--no-cache` to force a recount.
 
 To review a branch, replace `origin/main` with its base reference. To review just the last commit, use `HEAD~1`.
 

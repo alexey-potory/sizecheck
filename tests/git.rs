@@ -1,6 +1,10 @@
 use serde_json::Value;
 use std::{fs, path::Path, process::Command};
 
+#[path = "git/cache.rs"]
+mod cache;
+mod mcp_support;
+
 fn git(root: &Path, args: &[&str]) {
     let output = Command::new("git")
         .args(args)

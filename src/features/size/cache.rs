@@ -16,6 +16,7 @@ const CACHE_PATH: &str = ".sizecheck/local/cache.sqlite";
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS measurements (
     path TEXT PRIMARY KEY NOT NULL,
+    head TEXT,
     hash TEXT NOT NULL,
     size_bytes INTEGER NOT NULL,
     modified_at INTEGER,
@@ -26,11 +27,11 @@ CREATE TABLE IF NOT EXISTS measurements (
     counter_version INTEGER NOT NULL
 ) STRICT";
 const LOOKUP: &str = "
-SELECT hash, size_bytes, modified_at, language, code_lines, blank_lines, comment_lines
+SELECT hash, size_bytes, modified_at, language, code_lines, blank_lines, comment_lines, head IS ?4
 FROM measurements WHERE path = ?1 AND counter_version = ?2 AND language = ?3";
 
 pub(super) struct Snapshot {
-    pub stamp: Stamp,
+    pub stamp: Option<Stamp>,
     pub measurement: Measurement,
 }
 
@@ -85,10 +86,19 @@ impl Cache {
                     "Unsupported cache schema version {version}. Remove the local cache to rebuild it."
                 );
             }
-            db.prepare(LOOKUP)?;
+            if let Err(error) = db.prepare(LOOKUP) {
+                if let Error::SqlInputError { msg, .. } = error {
+                    bail!(
+                        "Invalid measurements table ({msg}). Remove the local cache to rebuild it."
+                    );
+                }
+                return Err(error.into());
+            }
             if !read_only {
                 // Cached counts are disposable after an interrupted write.
                 db.pragma_update(None, "synchronous", "OFF")?;
+                // A new HEAD can require updating every row. Commit once per check.
+                db.execute_batch("BEGIN")?;
             }
             Ok(Self {
                 db,
@@ -100,28 +110,35 @@ impl Cache {
             .with_context(|| format!("Cannot open cache '{}'", path.display()))
     }
 
-    pub fn lookup(&self, path: &str, language: &str) -> Result<Option<Snapshot>> {
+    pub fn lookup(
+        &self,
+        path: &str,
+        language: &str,
+        head: Option<&str>,
+    ) -> Result<Option<Snapshot>> {
         let result = self
             .db
             .prepare_cached(LOOKUP)?
-            .query_row(params![path, COUNTER_VERSION, language], |row| {
+            .query_row(params![path, COUNTER_VERSION, language, head], |row| {
                 let unsigned = |index: usize| {
                     let value = row.get::<_, i64>(index)?;
                     u64::try_from(value).map_err(|_| Error::IntegralValueOutOfRange(index, value))
                 };
                 let code = unsigned(4)?;
+                // Across commits only a matching content hash can validate counts.
+                let same_head: bool = row.get(7)?;
                 Ok(Snapshot {
-                    stamp: Stamp {
+                    stamp: same_head.then_some(Stamp {
                         size: unsigned(1)?,
                         modified: row.get(2)?,
-                    },
+                    }),
                     measurement: Measurement {
                         hash: row.get(0)?,
                         language: row.get(3)?,
                         code,
                         blank: unsigned(5)?,
                         comments: unsigned(6)?,
-                        previous: Some(code),
+                        previous: same_head.then_some(code),
                         cached: true,
                     },
                 })
@@ -130,17 +147,24 @@ impl Cache {
         result.with_context(|| format!("Cannot read cache '{}' for '{path}'", self.path.display()))
     }
 
-    pub fn save(&self, path: &str, stamp: Stamp, measurement: &Measurement) -> Result<()> {
+    pub fn save(
+        &self,
+        path: &str,
+        stamp: Stamp,
+        measurement: &Measurement,
+        head: Option<&str>,
+    ) -> Result<()> {
         self.db
             .prepare_cached(
                 "
             INSERT INTO measurements (path, hash, size_bytes, modified_at, language,
-                code_lines, blank_lines, comment_lines, counter_version)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                code_lines, blank_lines, comment_lines, counter_version, head)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
             ON CONFLICT (path) DO UPDATE SET hash = excluded.hash, size_bytes = excluded.size_bytes,
                 modified_at = excluded.modified_at, language = excluded.language,
                 code_lines = excluded.code_lines, blank_lines = excluded.blank_lines,
-                comment_lines = excluded.comment_lines, counter_version = excluded.counter_version",
+                comment_lines = excluded.comment_lines, counter_version = excluded.counter_version,
+                head = excluded.head",
             )?
             .execute(params![
                 path,
@@ -152,10 +176,40 @@ impl Cache {
                 i64::try_from(measurement.blank)?,
                 i64::try_from(measurement.comments)?,
                 COUNTER_VERSION,
+                head,
             ])
             .with_context(|| {
                 format!("Cannot update cache '{}' for '{path}'", self.path.display())
             })?;
+        Ok(())
+    }
+
+    pub fn commit(self, project_paths: Option<&[String]>) -> Result<()> {
+        if let Some(paths) = project_paths {
+            self.retain_paths(paths)
+                .with_context(|| format!("Cannot prune cache '{}'", self.path.display()))?;
+        }
+        self.db
+            .execute_batch("COMMIT")
+            .with_context(|| format!("Cannot save cache '{}'", self.path.display()))
+    }
+
+    fn retain_paths(&self, sorted_paths: &[String]) -> rusqlite::Result<()> {
+        let mut obsolete = Vec::new();
+        let mut query = self.db.prepare("SELECT path FROM measurements")?;
+        let mut rows = query.query([])?;
+        while let Some(row) = rows.next()? {
+            let path: String = row.get(0)?;
+            if sorted_paths.binary_search(&path).is_err() {
+                obsolete.push(path);
+            }
+        }
+        let mut delete = self
+            .db
+            .prepare("DELETE FROM measurements WHERE path = ?1")?;
+        for path in obsolete {
+            delete.execute([path])?;
+        }
         Ok(())
     }
 }

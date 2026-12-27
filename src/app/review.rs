@@ -87,7 +87,7 @@ impl<'a> Inspector<'a> {
         Ok(Self {
             root,
             config,
-            counter: size::Measurements::open(root, true, true)?,
+            counter: size::Measurements::open(root, true, true, files::worktree_head(root))?,
             source: Worktree::new(root),
             renames: Renames::load(root, config, book, None)?,
         })
@@ -234,7 +234,7 @@ pub(super) fn list(root: &Path, config: &Config, book: &Book, args: &ListRequest
     let max = args.max_lines.unwrap_or(u64::MAX);
     let mut rows = Vec::new();
     let mut errors = Vec::new();
-    let mut counter = size::Measurements::open(root, true, false)?;
+    let mut counter = size::Measurements::open(root, true, false, files::worktree_head(root))?;
     let mut source = Worktree::new(root);
     for (path, item) in &book.files {
         if args.origin.as_ref().is_some_and(|o| o != &item.approved_by) {

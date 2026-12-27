@@ -30,6 +30,7 @@ pub enum Scope {
 pub struct Selection {
     pub paths: Vec<String>,
     pub errors: Vec<String>,
+    pub worktree_head: Option<String>,
     index: Option<git::Staged>,
 }
 
@@ -49,12 +50,21 @@ impl Selection {
     }
 }
 
+// Worktree measurements also support projects without Git or a first commit.
+pub fn worktree_head(root: &Path) -> Option<String> {
+    git::head(root).ok().flatten()
+}
+
 pub fn collect(root: &Path, scope: &Scope, config: &Config) -> Result<Selection> {
     let mut selection = Selection::default();
     let mut ignores = IgnoreRules::default();
     match scope {
-        Scope::Project => walk(root, root, &mut selection, config),
+        Scope::Project => {
+            selection.worktree_head = worktree_head(root);
+            walk(root, root, &mut selection, config);
+        }
         Scope::Paths(paths) => {
+            selection.worktree_head = worktree_head(root);
             for input in paths {
                 if let Err(error) = collect_path(root, input, &mut ignores, &mut selection, config)
                 {
@@ -64,7 +74,8 @@ pub fn collect(root: &Path, scope: &Scope, config: &Config) -> Result<Selection>
         }
         Scope::Staged => selection = git::staged(root)?,
         Scope::Changed => {
-            let candidates = git::changed(root)?;
+            selection.worktree_head = git::head(root)?;
+            let candidates = git::changed_from(root, selection.worktree_head.as_deref())?;
             selection.errors = candidates.errors;
             for mut path in candidates.paths {
                 let absolute = root.join(&path);

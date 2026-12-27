@@ -21,6 +21,7 @@ pub struct Measurement {
 
 pub struct Measurements {
     cache: Option<Cache>,
+    head: Option<String>,
     read_only: bool,
     no_cache: bool,
 }
@@ -29,12 +30,18 @@ impl Measurements {
     pub fn uncached() -> Self {
         Self {
             cache: None,
+            head: None,
             read_only: true,
             no_cache: true,
         }
     }
 
-    pub fn open(root: &Path, read_only: bool, no_cache: bool) -> Result<Self> {
+    pub fn open(
+        root: &Path,
+        read_only: bool,
+        no_cache: bool,
+        head: Option<String>,
+    ) -> Result<Self> {
         let cache = match Cache::open(root, read_only) {
             Ok(cache) => cache,
             Err(_) if no_cache => None,
@@ -42,9 +49,20 @@ impl Measurements {
         };
         Ok(Self {
             cache,
+            head,
             read_only,
             no_cache,
         })
+    }
+
+    /// Only a complete project scan can establish which paths disappeared.
+    pub fn finish(self, project_paths: Option<&[String]>) -> Result<()> {
+        if !self.read_only
+            && let Some(cache) = self.cache
+        {
+            cache.commit(project_paths)?;
+        }
+        Ok(())
     }
 
     pub fn inspect<'a>(
@@ -66,7 +84,7 @@ impl Measurements {
         let stamp = source.stamp(path)?;
         let name = language_name(language);
         let previous = match (&self.cache, stamp) {
-            (Some(cache), Some(_)) => match cache.lookup(path, name) {
+            (Some(cache), Some(_)) => match cache.lookup(path, name, self.head.as_deref()) {
                 Ok(previous) => previous,
                 Err(_) if self.no_cache => {
                     self.cache = None;
@@ -80,7 +98,7 @@ impl Measurements {
         if !self.no_cache
             && let Some(stamp) = stamp
             && let Some(Snapshot {
-                stamp: saved,
+                stamp: Some(saved),
                 measurement,
             }) = &previous
             && stamp.modified.is_some()
@@ -97,7 +115,7 @@ impl Measurements {
             snapshot => new_measurement(
                 language,
                 &bytes,
-                snapshot.map(|row| row.measurement.code),
+                snapshot.and_then(|row| row.measurement.previous),
                 hash,
             )
             .with_context(|| format!("Cannot measure '{path}'"))?,
@@ -107,7 +125,7 @@ impl Measurements {
             && !self.read_only
             && let Some(cache) = &self.cache
         {
-            cache.save(path, stamp, measurement)?;
+            cache.save(path, stamp, measurement, self.head.as_deref())?;
         }
         Ok(measurement)
     }
@@ -168,13 +186,13 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("main.rs");
         fs::write(&path, "let x = 1;\n").unwrap();
-        let mut measurements = Measurements::open(root.path(), false, false).unwrap();
+        let mut measurements = Measurements::open(root.path(), false, false, None).unwrap();
         let result = inspect(&mut measurements, root.path());
         assert_eq!(result.code, 1);
         assert!(!result.cached);
         assert_eq!(result.previous, None);
-        drop(measurements);
-        let mut measurements = Measurements::open(root.path(), false, false).unwrap();
+        measurements.finish(None).unwrap();
+        let mut measurements = Measurements::open(root.path(), false, false, None).unwrap();
         let result = inspect(&mut measurements, root.path());
         assert!(result.cached);
         fs::write(&path, "let x = 1;\nlet y = x;\n").unwrap();
@@ -188,7 +206,7 @@ mod tests {
     fn read_only_check_leaves_disk_unchanged() {
         let root = tempfile::tempdir().unwrap();
         fs::write(root.path().join("main.rs"), "// worktree comment").unwrap();
-        let mut measurements = Measurements::open(root.path(), true, false).unwrap();
+        let mut measurements = Measurements::open(root.path(), true, false, None).unwrap();
         let result = inspect(&mut measurements, root.path());
         assert_eq!(result.code, 0);
         assert!(!root.path().join(".sizecheck").exists());
@@ -200,7 +218,7 @@ mod tests {
         let path = root.path().join("main.rs");
         fs::write(&path, "// comment").unwrap();
         let saved_time = fs::metadata(&path).unwrap().modified().unwrap();
-        let mut measurements = Measurements::open(root.path(), false, false).unwrap();
+        let mut measurements = Measurements::open(root.path(), false, false, None).unwrap();
         assert_eq!(inspect(&mut measurements, root.path()).code, 0);
         fs::write(&path, "fn test() ").unwrap();
         File::options()
@@ -209,8 +227,8 @@ mod tests {
             .unwrap()
             .set_modified(saved_time)
             .unwrap();
-        drop(measurements);
-        let mut measurements = Measurements::open(root.path(), true, true).unwrap();
+        measurements.finish(None).unwrap();
+        let mut measurements = Measurements::open(root.path(), true, true, None).unwrap();
         let result = inspect(&mut measurements, root.path());
         assert_eq!(result.code, 1);
         assert!(!result.cached);
@@ -225,7 +243,7 @@ mod tests {
         fs::write(&path, "malformed").unwrap();
         assert!(cache_health(root.path()).is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), "malformed");
-        drop(Measurements::open(root.path(), false, false).unwrap());
+        drop(Measurements::open(root.path(), false, false, None).unwrap());
         cache_health(root.path()).unwrap();
     }
 
@@ -241,7 +259,7 @@ mod tests {
         fs::write(root.path().join("main.rs"), "fn main() {}\n").unwrap();
         let before = fs::read(&path).unwrap();
         for read_only in [true, false] {
-            let mut measurements = Measurements::open(root.path(), read_only, true).unwrap();
+            let mut measurements = Measurements::open(root.path(), read_only, true, None).unwrap();
             let result = inspect(&mut measurements, root.path());
             assert_eq!(result.code, 1);
             assert_eq!(result.previous, None);
