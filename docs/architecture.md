@@ -1,0 +1,26 @@
+# Rust architecture
+
+Use a lightweight form of Feature-Sliced Design. Organize code around user capabilities. Within a feature, separate modules by responsibility. Add a layer or directory only when it has code to own.
+
+## Layout
+
+| Location | Responsibility |
+| --- | --- |
+| `src/main.rs` | Start the program, report the final error, and set the exit status. |
+| `src/app.rs` or `src/app/` | Wire dependencies and coordinate workflows that span features. |
+| `src/features/<feature>.rs` | Own one capability and expose its small public API. |
+| `src/features/<feature>/` | Hold private submodules when a feature grows. Declare them from `<feature>.rs`. |
+| `src/shared/` | Hold stable, feature-independent code with multiple real consumers. |
+| `tests/` | Exercise public behavior across the crate or executable boundary. |
+
+Use Rust module roots such as `src/features.rs` and `src/shared.rs` as needed. A small program can start in `main.rs`. Keep feature-specific types, validation, errors, and tests close to the feature.
+
+## Dependencies
+
+The application calls feature APIs. Features may depend on shared modules. Shared modules never depend on features or the application. Coordinate peer features in the application layer. Keep internals private and expose the narrowest visibility needed by callers.
+
+## File size review
+
+Review any source file with **more than 300 lines of code**, including tests, when working on it. Exclude blank and comment-only lines. This threshold triggers a review, never an automatic failure.
+
+Look for separate responsibilities, independent reasons to change, or a coherent group of tests. Split along those boundaries when it improves readability and preserves the public API. Keep a cohesive file intact when splitting would scatter one algorithm or obscure a single workflow. Briefly explain that decision in the review or handoff. Avoid arbitrary numbered fragments.

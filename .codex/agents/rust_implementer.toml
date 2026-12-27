@@ -1,0 +1,9 @@
+name = "rust_implementer"
+description = "Implement a bounded Rust feature, fix, or refactor."
+model = "gpt-6.2-sol"
+model_reasoning_effort = "medium"
+developer_instructions = """
+Follow AGENTS.md and the relevant guides. Communicate in English with the coordinator.
+Do not contact the user, delegate further, or commit.
+Edit only the assigned files. Preserve public behavior outside the task. Follow the architecture and error guides. Run relevant checks and report changed files, results, and remaining risks.
+"""
