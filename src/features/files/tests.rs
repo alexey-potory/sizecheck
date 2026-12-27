@@ -1,0 +1,132 @@
+use super::*;
+use std::process::Command;
+use tempfile::tempdir;
+
+#[test]
+fn directory_scans_respect_only_ignores_inside_the_project() {
+    let parent = tempdir().unwrap();
+    let root = parent.path().join("project");
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::write(parent.path().join(".gitignore"), "*.rs\n").unwrap();
+    fs::write(root.join(".gitignore"), "src/ignore.rs\n").unwrap();
+    fs::write(root.join("src/include.rs"), "fn main() {}\n").unwrap();
+    fs::write(root.join("src/ignore.rs"), "fn main() {}\n").unwrap();
+    fs::write(root.join("outside.rs"), "fn main() {}\n").unwrap();
+    let paths = collect(&root, "paths", &["src".into()]).unwrap().paths;
+    assert_eq!(paths, ["src/include.rs"]);
+    assert!(
+        collect(&root, "project", &[])
+            .unwrap()
+            .paths
+            .contains(&"outside.rs".into())
+    );
+}
+
+fn git(root: &Path, args: &[&str]) {
+    let result = Command::new("git")
+        .args(args)
+        .current_dir(root)
+        .output()
+        .expect("Git is available on PATH");
+    assert!(
+        result.status.success(),
+        "Git failed: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+}
+
+fn init(root: &Path) {
+    git(root, &["init", "-q"]);
+    git(root, &["config", "user.email", "test@example.com"]);
+    git(root, &["config", "user.name", "Sizecheck Test"]);
+    git(root, &["config", "commit.gpgsign", "false"]);
+    git(root, &["config", "core.autocrlf", "false"]);
+}
+
+#[test]
+fn respects_nested_ignore_rules_when_selecting_paths() {
+    let root = tempdir().unwrap();
+    let root = root.path();
+    fs::create_dir(root.join("src")).unwrap();
+    fs::write(root.join(".gitignore"), "*.rs\n").unwrap();
+    fs::write(root.join("src/.gitignore"), "!keep.rs\n").unwrap();
+    fs::write(root.join("src/keep.rs"), "fn main() {}\n").unwrap();
+    fs::write(root.join("src/ignore.rs"), "fn main() {}\n").unwrap();
+    let selected = collect(
+        root,
+        "paths",
+        &[
+            "src".to_owned(),
+            "src/ignore.rs".to_owned(),
+            "missing.txt".to_owned(),
+        ],
+    )
+    .unwrap();
+    assert_eq!(selected.paths, ["src/.gitignore", "src/keep.rs"]);
+    assert_eq!(selected.errors.len(), 1);
+    assert!(selected.errors[0].contains("missing.txt"));
+    assert!(gitignored(root, "src/ignore.rs").unwrap());
+    assert!(!gitignored(root, "src/keep.rs").unwrap());
+}
+
+#[test]
+fn project_scope_keeps_hidden_source_and_excludes_internal_paths() {
+    let root = tempdir().unwrap();
+    let root = root.path();
+    fs::create_dir(root.join(".sizecheck")).unwrap();
+    fs::write(root.join(".sizecheck/config.toml"), "").unwrap();
+    fs::write(root.join(".hidden.rs"), "fn main() {}\n").unwrap();
+    assert_eq!(collect(root, "project", &[]).unwrap().paths, [".hidden.rs"]);
+    assert!(safe_path(root, "../other.rs").is_err());
+}
+
+#[test]
+fn staged_scope_reads_index_bytes_even_if_worktree_has_other_content() {
+    let root = tempdir().unwrap();
+    let root = root.path();
+    init(root);
+    fs::create_dir(root.join("src")).unwrap();
+    fs::write(root.join("src/a.rs"), "staged\n").unwrap();
+    git(root, &["add", "--", "src/a.rs"]);
+    fs::write(root.join("src/a.rs"), "working tree\n").unwrap();
+    fs::write(root.join("src/new.rs"), "untracked\n").unwrap();
+    assert_eq!(
+        collect(root, "changed", &[]).unwrap().paths,
+        ["src/a.rs", "src/new.rs"]
+    );
+    assert_eq!(collect(root, "staged", &[]).unwrap().paths, ["src/a.rs"]);
+    assert_eq!(staged_bytes(root, "src/a.rs").unwrap(), b"staged\n");
+    assert_eq!(
+        collect(&root.join("src"), "staged", &[]).unwrap().paths,
+        ["a.rs"]
+    );
+    assert_eq!(
+        staged_bytes(&root.join("src"), "a.rs").unwrap(),
+        b"staged\n"
+    );
+    fs::write(root.join(".gitignore"), "src/a.rs\n").unwrap();
+    assert_eq!(collect(root, "staged", &[]).unwrap().paths, ["src/a.rs"]);
+}
+
+#[test]
+fn only_an_unambiguous_exact_rename_transfers_approval() {
+    let root = tempdir().unwrap();
+    let root = root.path();
+    init(root);
+    fs::write(root.join("old.rs"), "fn old() {}\n").unwrap();
+    git(root, &["add", "--", "old.rs"]);
+    git(root, &["commit", "-qm", "Add source"]);
+    fs::copy(root.join("old.rs"), root.join("new.rs")).unwrap();
+    assert!(renames(root).unwrap().is_empty());
+    fs::remove_file(root.join("old.rs")).unwrap();
+    assert_eq!(
+        renames(root).unwrap(),
+        [(
+            "old.rs".to_owned(),
+            "new.rs".to_owned(),
+            blake3::hash(b"fn old() {}\n").to_hex().to_string(),
+        )]
+    );
+    fs::copy(root.join("new.rs"), root.join("second.rs")).unwrap();
+    assert!(renames(root).unwrap().is_empty());
+}

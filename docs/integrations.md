@@ -1,0 +1,63 @@
+# Running size checks
+
+The CLI and MCP service share the [same review rules](size-review.md). Setup leaves hooks and agent instruction files alone.
+
+## Codex
+
+Install one `sizecheck` executable on the user's PATH for both CLI and MCP. Each local MCP process serves one project over stdio. Its rules, approvals, and cache belong to [that project](storage.md). Both registration options use the same executable.
+
+| Scope | Configuration file | Use |
+| --- | --- | --- |
+| User | `~/.codex/config.toml` | Make the server available across projects. |
+| Project | `.codex/config.toml` in the project root | Enable or customize the server for one trusted project. |
+
+The first release supports Codex for client configuration. The client name is an explicit CLI argument so other clients can be added later. See [Codex MCP configuration](https://developers.openai.com/codex/mcp/) for client setup and trust requirements.
+
+| CLI command | Effect |
+| --- | --- |
+| `sizecheck init` | Initialize project data and leave Codex settings alone. |
+| `sizecheck init --codex` | Initialize project data and register the server in the project's Codex configuration. |
+| `sizecheck setup codex` | Register the server in the project configuration. |
+| `sizecheck setup codex --global` | Register the server in the user configuration. |
+| `sizecheck setup codex --dry-run` | Preview the project configuration change without writing anything. |
+| `sizecheck unsetup codex` | Remove the project registration only. |
+| `sizecheck unsetup codex --global` | Remove the user registration only. |
+
+Setup creates missing directories and the configuration file as needed. Preserve unrelated settings, formatting, and comments. An identical entry needs no change. If an existing entry differs, show the proposed change and require confirmation before replacing it. Leave invalid TOML untouched and report the problem.
+
+Removal affects only `[mcp_servers.sizecheck]` in the selected scope. Preserve the other scope, the executable, project rules, approvals, and cache. Removing a local entry can leave a global registration active. Ordinary checks and server startup leave Codex configuration untouched.
+
+When the client starts the process inside the project, the following entry works for either scope.
+
+```toml
+[mcp_servers.sizecheck]
+command = "sizecheck"
+args = ["serve"]
+```
+
+Resolve the project root once at startup. An explicit `--root` takes precedence. Otherwise search upwards from the server's working directory for the nearest `.sizecheck/config.toml`, then fall back to the Git root and finally the working directory. When the client starts elsewhere, specify the project root explicitly, for example `sizecheck serve --root C:/Coding/MyProject`. Keep machine-specific paths out of shared configuration.
+
+## Agent instructions
+
+Example for a project's `AGENTS.md` when the sizecheck MCP service is configured
+
+> After your final code changes, run the sizecheck MCP check. Review each reported file for cohesive responsibilities. Refactor where useful, then check again. Explain why any remaining oversized file should stay together. Record approval only when project policy allows it. Report unresolved reviews and incomplete checks.
+
+## Git pre-commit
+
+Use the staged scope to check the contents being committed. If the index contains 500 lines and the working tree has since shrunk to 290, the hook checks 500 lines.
+
+```sh
+#!/bin/sh
+exec sizecheck check --staged --read-only
+```
+
+## Continuous integration
+
+After checking out the repository and putting the executable on the runner's PATH, run the following command.
+
+```sh
+sizecheck check --read-only --no-cache
+```
+
+Review findings alone leave the default check successful. Add `--strict` to fail on pending reviews. See [check results and exit statuses](interfaces.md#checks). A read-only run cannot persist a lower ceiling. Save and commit reductions with the corresponding code changes during development.
