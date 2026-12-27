@@ -51,8 +51,13 @@ enum Command {
     },
     /// Diagnose configuration, approval and cache issues.
     Doctor,
+    /// Show available profiles and their configured project roots.
+    Profiles,
     /// Initialize project data.
     Init {
+        /// Select rust, nextjs, unity, a custom profile, or none. Detect on first init if omitted.
+        #[arg(long)]
+        profile: Option<String>,
         /// Also register the server with Codex in this project.
         #[arg(long)]
         codex: bool,
@@ -200,8 +205,10 @@ impl Command {
                 max_lines,
             } => Request::ListApprovals(ListRequest::new(origin, min_lines, max_lines)?),
             Self::Doctor => Request::Doctor,
-            Self::Init { codex } => Request::Init {
+            Self::Profiles => Request::Profiles,
+            Self::Init { codex, profile } => Request::Init {
                 codex,
+                profile,
                 confirmed: false,
             },
             Self::Baseline { replace } => Request::Baseline {

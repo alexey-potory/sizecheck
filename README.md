@@ -19,6 +19,18 @@ A first check without initialization uses defaults and writes nothing. The defau
 
 Run `sizecheck init --codex` to initialize and register the server for a trusted Codex project in one step. See [integration instructions](docs/integrations.md) for user-wide setup, removal, Git hooks and CI. The server communicates over stdio. Git is only needed for Git-specific operations and automatic detection of exact renames.
 
+## Project profiles
+
+The first `sizecheck init` detects Rust, Next.js or Unity at the project root and saves the selection in `.sizecheck/config.toml`. Each built-in profile keeps the 300-line threshold and excludes common generated output. An unrecognized project uses the ordinary defaults. If several profiles match, select one explicitly.
+
+```powershell
+sizecheck profiles
+sizecheck init --profile rust
+sizecheck explain src/main.rs
+```
+
+Use `--profile nextjs` or `--profile unity` for those projects. Use `--profile none` to disable the root profile. Running `init` again only changes the selected profile when you pass `--profile`. The selection also applies to MCP. See [profiles](docs/profiles.md) for custom rules, overrides and multiple projects in one repository.
+
 ## Daily use
 
 ```powershell
@@ -75,7 +87,7 @@ max_lines = 500
 "src/constants.rs" = 800
 ```
 
-Ignore rules win, followed by exact paths, the last matching glob, extensions, and the default. Use project-relative paths with forward slashes. Omit `warn_at_percent` to disable early warnings. Set `mode = "human"` to remove approval and revocation from MCP. This does not restrict access to the CLI.
+Within one policy, ignore rules win, followed by exact paths, the last matching glob, extensions, and the default. Use project-relative paths with forward slashes. See [rule precedence](docs/profiles.md#rule-precedence) for profile overrides. Warnings are off unless the project or profile sets `warn_at_percent`. Set `mode = "human"` to remove approval and revocation from MCP. This does not restrict access to the CLI.
 
 Read the [review guide](docs/size-review.md), [storage guide](docs/storage.md), [interface reference](docs/interfaces.md), and [glossary](GLOSSARY.md) for details.
 

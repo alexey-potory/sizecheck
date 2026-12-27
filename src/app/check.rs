@@ -72,7 +72,7 @@ pub(super) fn run(
     args: &CheckRequest,
     mode: Mode,
 ) -> Result<Value> {
-    let mut selected = files::collect(root, &args.scope)?;
+    let mut selected = files::collect(root, &args.scope, config)?;
     let mut report = Report::default();
     for message in std::mem::take(&mut selected.errors) {
         report
@@ -107,8 +107,12 @@ pub(super) fn run(
         match counter.inspect(source.as_mut(), plan) {
             Ok(Some(file)) => {
                 let review = moves.resolve(source.as_ref(), file.evidence())?;
-                let outcome =
-                    review.record(book, mode, &mut report.changes, config.warn_at_percent)?;
+                let outcome = review.record(
+                    book,
+                    mode,
+                    &mut report.changes,
+                    config.warn_at_percent(&path),
+                )?;
                 report.record(file.count.cached, outcome);
             }
             Ok(None) => (),

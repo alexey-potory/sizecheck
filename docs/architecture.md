@@ -21,6 +21,7 @@ The application calls feature APIs. Features may depend on shared modules. Share
 
 ## Size checks
 
+- `shared::config` compiles the local policy and [project profiles](profiles.md) with the same rule matcher. The built-in TOML files are embedded at compile time. Root detection runs only in the initialization workflow.
 - `features::files` selects paths. Its selection supplies a `shared::workspace::Source` for the working tree or the pinned Git index. Use the same source for content and exact path checks. Only working tree files have metadata for the SQLite cache.
 - `features::size::plan` detects the language once and asks the configuration for a matching rule. Explicit rules can include documentation and unknown formats. Language detection stays independent of threshold selection.
 - `features::size::Measurements` reads eligible files through the source and owns counting and caching. Its inspection exposes counts for reporting and a smaller `SizeEvidence` value for review.

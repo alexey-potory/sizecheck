@@ -11,7 +11,7 @@ The CLI and MCP tools use the same [size review rules](size-review.md). The CLI 
 | `list_approvals` | List exceptions, including baseline entries, filtered by origin and size. |
 | `doctor` | Diagnose project and cache issues without modifying data. |
 
-Project initialization, baseline management, and [Codex setup and removal](integrations.md#codex) are CLI-only. In human mode, omit both `approve` and `revoke` from MCP discovery and reject direct attempts to call them. Check the current policy before writing, including when a client obtained the tool list before a mode change.
+Project initialization, [profile selection and listing](profiles.md), baseline management, and [Codex setup and removal](integrations.md#codex) are CLI-only. Both interfaces use the same profile rules and expose the effective profile through `explain`. In human mode, omit both `approve` and `revoke` from MCP discovery and reject direct attempts to call them. Check the current policy before writing, including when a client obtained the tool list before a mode change.
 
 ## Checks
 

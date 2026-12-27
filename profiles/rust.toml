@@ -1,0 +1,5 @@
+[defaults]
+max_lines = 300
+
+[ignore]
+patterns = ["**/target/**", "**/Cargo.lock"]

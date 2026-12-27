@@ -7,6 +7,7 @@ fn rule(threshold: u64) -> Rule {
     Rule {
         threshold,
         source: "default".into(),
+        profile: None,
         pattern: String::new(),
     }
 }

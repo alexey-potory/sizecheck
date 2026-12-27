@@ -157,9 +157,17 @@ pub(super) fn explain(root: &Path, config: &Config, book: &Book, input: &str) ->
         !path.is_empty() && root.join(&path).is_file(),
         "Cannot find file '{path}'."
     );
+    let profile = config.profile(&path);
     let mut inspector = Inspector::new(root, config, book)?;
     let Some(file) = inspector.inspect(&path)? else {
-        return Ok(json!({"path":path,"status":"ignored"}));
+        let exclusion = if files::gitignored(root, &path)? {
+            json!({"source":"workspace"})
+        } else if let Some(exclusion) = config.exclusion(&path) {
+            json!({"source":"ignore","profile":exclusion.profile,"pattern":exclusion.pattern})
+        } else {
+            json!({"source":"file_type"})
+        };
+        return Ok(json!({"path":path,"status":"ignored","profile":profile,"exclusion":exclusion}));
     };
     let review = inspector
         .renames
@@ -171,6 +179,7 @@ pub(super) fn explain(root: &Path, config: &Config, book: &Book, input: &str) ->
         "reason": finding.as_ref().map(|f| f.reason), "path":path, "language":count.language,
         "lines":{"total":count.code+count.comments+count.blank,"code":count.code,
                  "comments":count.comments,"blank":count.blank},
+        "profile":profile, "warn_at_percent":config.warn_at_percent(&path),
         "rule":file.rule, "approval":review.entry(book),
         "excess":finding.as_ref().map_or(0, |f| f.excess),
         "review_id":finding.map(|f| f.review_id)

@@ -1,8 +1,9 @@
-use anyhow::{Context, Result, bail, ensure};
+use crate::shared::{config_file, workspace::is_link};
+use anyhow::{Context, Result, ensure};
 use serde_json::{Value as Json, json};
 use std::{
     env, fs,
-    io::{ErrorKind, Write},
+    io::ErrorKind,
     path::{Path, PathBuf},
 };
 use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, Value};
@@ -37,7 +38,7 @@ impl Plan {
                 rendered,
                 remove,
             } => {
-                save(&path, original.as_deref(), rendered.as_bytes())?;
+                config_file::save(&path, original.as_deref(), &rendered)?;
                 Ok(json!({
                     "status":"ok", "path":path, "changed":true,
                     "message": if remove { "Removed the sizecheck registration." } else { "Registered sizecheck with Codex." },
@@ -83,7 +84,7 @@ fn codex_home() -> Option<PathBuf> {
 
 fn edit(path: &Path, action: Action) -> Result<Plan> {
     let remove = action == Action::Remove;
-    let original = read_config(path)?;
+    let original = config_file::read(path)?;
     let before = original.as_deref().unwrap_or_default();
     let mut document = before.parse::<DocumentMut>().map_err(|error| {
         let position = error
@@ -224,78 +225,6 @@ fn insert(document: &mut DocumentMut) -> Result<()> {
         entry.insert("args", Item::Value(Value::Array(args)));
         servers.insert("sizecheck", Item::Table(entry));
     }
-    Ok(())
-}
-
-fn read_config(path: &Path) -> Result<Option<String>> {
-    match path.symlink_metadata() {
-        Ok(metadata) => ensure!(
-            metadata.is_file() && !is_link(&metadata),
-            "Cannot edit '{}'. Expected a regular configuration file",
-            path.display()
-        ),
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(error) => {
-            return Err(error).with_context(|| format!("Cannot inspect '{}'", path.display()));
-        }
-    }
-    fs::read_to_string(path)
-        .map(Some)
-        .with_context(|| format!("Cannot read '{}' as UTF-8", path.display()))
-}
-
-fn is_link(metadata: &fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        metadata.file_attributes() & 0x400 != 0
-    }
-    #[cfg(not(windows))]
-    metadata.is_symlink()
-}
-
-fn save(path: &Path, original: Option<&str>, rendered: &[u8]) -> Result<()> {
-    let directory = path
-        .parent()
-        .context("Codex configuration has no parent directory")?;
-    fs::create_dir_all(directory)
-        .with_context(|| format!("Cannot create '{}'", directory.display()))?;
-    let mut temporary = tempfile::NamedTempFile::new_in(directory).with_context(|| {
-        format!(
-            "Cannot prepare a configuration update in '{}'",
-            directory.display()
-        )
-    })?;
-    temporary
-        .write_all(rendered)
-        .with_context(|| format!("Cannot prepare '{}'", path.display()))?;
-    if original.is_some() {
-        let permissions = fs::metadata(path)
-            .with_context(|| format!("Cannot inspect permissions for '{}'", path.display()))?
-            .permissions();
-        temporary
-            .as_file()
-            .set_permissions(permissions)
-            .with_context(|| format!("Cannot preserve permissions for '{}'", path.display()))?;
-    }
-    temporary
-        .as_file()
-        .sync_all()
-        .with_context(|| format!("Cannot save '{}'", path.display()))?;
-    if read_config(path)?.as_deref() != original {
-        bail!(
-            "'{}' changed while sizecheck was preparing the update. Retry the command",
-            path.display()
-        );
-    }
-    let written = if original.is_some() {
-        temporary.persist(path)
-    } else {
-        temporary.persist_noclobber(path)
-    };
-    written
-        .map_err(|error| error.error)
-        .with_context(|| format!("Cannot update '{}'", path.display()))?;
     Ok(())
 }
 

@@ -1,0 +1,17 @@
+[defaults]
+max_lines = 300
+
+[ignore]
+patterns = [
+    "Library/**",
+    "Temp/**",
+    "Logs/**",
+    "Obj/**",
+    "obj/**",
+    "Builds/**",
+    "UserSettings/**",
+    "**/*.meta",
+    "*.csproj",
+    "*.sln",
+    "*.slnx",
+]

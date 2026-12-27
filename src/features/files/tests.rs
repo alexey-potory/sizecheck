@@ -2,6 +2,10 @@ use super::*;
 use std::process::Command;
 use tempfile::tempdir;
 
+fn collect(root: &Path, scope: &Scope) -> Result<Selection> {
+    super::collect(root, scope, &Config::parse("")?)
+}
+
 #[test]
 fn directory_scans_respect_only_ignores_inside_the_project() {
     let parent = tempdir().unwrap();

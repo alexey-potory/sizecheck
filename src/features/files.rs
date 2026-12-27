@@ -1,3 +1,4 @@
+use crate::shared::Config;
 mod git;
 mod paths;
 
@@ -48,14 +49,15 @@ impl Selection {
     }
 }
 
-pub fn collect(root: &Path, scope: &Scope) -> Result<Selection> {
+pub fn collect(root: &Path, scope: &Scope, config: &Config) -> Result<Selection> {
     let mut selection = Selection::default();
     let mut ignores = IgnoreRules::default();
     match scope {
-        Scope::Project => walk(root, root, &mut selection),
+        Scope::Project => walk(root, root, &mut selection, config),
         Scope::Paths(paths) => {
             for input in paths {
-                if let Err(error) = collect_path(root, input, &mut ignores, &mut selection) {
+                if let Err(error) = collect_path(root, input, &mut ignores, &mut selection, config)
+                {
                     selection.errors.push(format!("{error:#}"));
                 }
             }
@@ -186,6 +188,7 @@ fn collect_path(
     input: &str,
     ignores: &mut IgnoreRules,
     selection: &mut Selection,
+    config: &Config,
 ) -> Result<()> {
     let path = explicit_path(root, input)?;
     if ignores.matches(root, &path)? {
@@ -196,14 +199,15 @@ fn collect_path(
         .symlink_metadata()
         .with_context(|| format!("Cannot inspect '{input}'"))?;
     if metadata.is_dir() {
-        walk(root, &absolute, selection);
+        walk(root, &absolute, selection, config);
     } else if metadata.is_file() {
         selection.paths.push(path);
     }
     Ok(())
 }
 
-fn walk(root: &Path, start: &Path, selection: &mut Selection) {
+fn walk(root: &Path, start: &Path, selection: &mut Selection, config: &Config) {
+    let config = config.clone();
     let root_for_filter = root.to_path_buf();
     // Load ignore files from the project root down, even for an explicit subtree.
     let subtree = start.to_path_buf();
@@ -227,6 +231,8 @@ fn walk(root: &Path, start: &Path, selection: &mut Selection) {
                 #[cfg(windows)]
                 let path = path.replace('\\', "/");
                 excluded(path.as_ref())
+                    || (entry.file_type().is_some_and(|kind| kind.is_dir())
+                        && config.skips_directory(path.as_ref()))
             });
         !excluded_path && !entry.metadata().is_ok_and(|metadata| is_link(&metadata))
     });

@@ -86,7 +86,12 @@ fn invoke(root: &Path, request: &Request, caller: Caller) -> Result<Value> {
             setup::prepare(root, *global, action)?.apply()
         }
         Unsetup { global } => setup::prepare(root, *global, setup::Action::Remove)?.apply(),
-        Init { codex, confirmed } => maintenance::init(root, *codex, *confirmed),
+        Init {
+            codex,
+            confirmed,
+            profile,
+        } => maintenance::init(root, *codex, *confirmed, profile.as_deref()),
+        Profiles => Ok(Config::load(root)?.profiles()),
         Doctor => maintenance::doctor(root),
         Check(args) => {
             let mode = if args.read_only

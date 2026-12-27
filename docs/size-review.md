@@ -8,7 +8,7 @@ Check the whole project by default and reuse cached counts for unchanged files. 
 
 Respect `.gitignore` and skip `.git/`, `.sizecheck/`, binary files, and documentation by default. Do not follow symbolic links. Include supported source languages and their tests. Projects can opt into additional formats. For a selected format without a language counter, count nonblank lines, including any comments.
 
-Resolve each eligible path in this order. Stop at the first match.
+For a project without profiles, resolve each eligible path in this order. Stop at the first match. [Profile precedence](profiles.md#rule-precedence) describes how project settings override inherited rules.
 
 1. An ignore rule excludes the path.
 2. An exact file rule sets the threshold.

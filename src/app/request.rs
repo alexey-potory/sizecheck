@@ -14,7 +14,9 @@ pub(super) enum Request {
     },
     ListApprovals(ListRequest),
     Doctor,
+    Profiles,
     Init {
+        profile: Option<String>,
         codex: bool,
         confirmed: bool,
     },

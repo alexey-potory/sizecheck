@@ -30,6 +30,11 @@ pub(super) fn print(request: &Request, result: &Value) -> Result<()> {
             eprintln!("{message}");
         } else {
             println!("{message}");
+            if matches!(request, Request::Init { .. })
+                && let Some(profile) = result["profile"].as_str()
+            {
+                println!("Selected profile '{profile}'.");
+            }
         }
     } else {
         println!("{}", serde_json::to_string_pretty(result)?);
