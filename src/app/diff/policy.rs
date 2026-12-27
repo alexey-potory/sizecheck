@@ -26,12 +26,12 @@ impl Policy {
                 .unwrap_or(DEFAULT_CONFIG)
                 .trim_start_matches('\u{feff}'),
         )
-        .with_context(|| format!("Invalid '{CONFIG}' at {}", tree.commit))?;
+        .with_context(|| format!("Invalid '{CONFIG}' at {}", tree.label))?;
         let book = text(tree, APPROVALS)?
             .as_deref()
             .map(Book::parse)
             .transpose()
-            .with_context(|| format!("Invalid '{APPROVALS}' at {}", tree.commit))?
+            .with_context(|| format!("Invalid '{APPROVALS}' at {}", tree.label))?
             .unwrap_or_default();
         Ok(Self { config, book })
     }
@@ -55,7 +55,7 @@ fn text(tree: &mut Tree, path: &str) -> Result<Option<String>> {
     }
     let bytes = tree.read(path, None)?;
     Ok(Some(String::from_utf8(bytes).with_context(|| {
-        format!("'{path}' at {} is not valid UTF-8", tree.commit)
+        format!("'{path}' at {} is not valid UTF-8", tree.label)
     })?))
 }
 
@@ -110,7 +110,7 @@ fn count(tree: &mut Tree, plan: Option<&Plan<'_>>) -> Result<Option<u64>> {
     let Some(plan) = plan else { return Ok(None) };
     Ok(Measurements::uncached()
         .inspect(tree, plan.clone())
-        .with_context(|| format!("Cannot measure source at {}", tree.commit))?
+        .with_context(|| format!("Cannot measure source at {}", tree.label))?
         .map(|inspection| inspection.count.code))
 }
 
@@ -144,7 +144,7 @@ pub(super) fn evaluate(
         old.select(original, path)?
     };
     let current = new.select(target, path)?;
-    // A committed move of the same approval under the same rule is not a new grant.
+    // A move of the same approval under the same rule is not a new grant.
     if from != path
         && previous.entry.is_none()
         && before.entry == current.entry
@@ -173,7 +173,7 @@ pub(super) fn evaluate(
     if same && effects.is_empty() {
         return Ok(None);
     }
-    // Both policies measure the same target blob in the same language.
+    // Both policies measure the same target file in the same language.
     let lines = count(target, previous.plan.as_ref().or(current.plan.as_ref()))?;
     let old_lines = if same {
         lines

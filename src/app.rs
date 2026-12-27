@@ -129,6 +129,9 @@ fn invoke(root: &Path, request: &Request, caller: Caller) -> Result<Value> {
         Explain { path } => with_book(root, Access::Inspect, |config, book| {
             review::explain(root, config, book, path)
         }),
+        Budget { path } => with_book(root, Access::Inspect, |config, book| {
+            review::budget(root, config, book, path)
+        }),
         ListApprovals(args) => with_book(root, Access::Inspect, |config, book| {
             review::list(root, config, book, args)
         }),

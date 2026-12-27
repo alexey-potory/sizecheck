@@ -11,7 +11,7 @@ pub struct FileReview<'a> {
 #[derive(Serialize)]
 pub struct SizeLimit {
     threshold: u64,
-    ceiling: Option<u64>,
+    pub ceiling: Option<u64>,
     pub limit: u64,
 }
 

@@ -40,10 +40,13 @@ sizecheck check src tests --read-only
 sizecheck check --json --limit 20 --offset 0
 sizecheck check --summary-only
 sizecheck check --no-cache
+sizecheck budget src/parser.rs
 sizecheck doctor
 ```
 
 The staged scope counts Git index contents using the current project rules and exceptions. For a full CI run use `sizecheck check --strict --read-only --no-cache`.
+
+Before editing a file, run `sizecheck budget src/parser.rs` to see how many code lines you can add before it needs review. A file with 280 lines and a limit of 300 has 20 lines remaining. The command respects existing approvals and leaves the cache and approvals untouched.
 
 After a commit, checkout or reset, run `sizecheck check` to check the whole working tree. Each file last measured at a different Git HEAD gets a content hash check before its count can be reused. With the same HEAD or without Git, the fast path can miss edits that preserve both modification time and byte size. Use `--no-cache` to force a recount.
 
@@ -52,9 +55,14 @@ To review a branch, replace `origin/main` with its base reference. To review jus
 ```powershell
 sizecheck diff --base origin/main
 sizecheck diff --base HEAD~1 --target HEAD --growth --json
+sizecheck diff --base origin/main --target HEAD --exact
+sizecheck diff --staged --strict
+sizecheck diff --worktree --growth
 ```
 
-The [Git comparison](docs/interfaces.md#git-comparisons) uses committed code, rules and approvals. It shows new and worsened findings first, then reports improvements and policy effects. Use `--strict` to fail on regressions. Use `--growth` to see which files grew even if they stayed under their limits. The MCP tool is also called `diff`.
+The [Git comparison](docs/interfaces.md#git-comparisons) starts at the merge base by default. Use `--exact` to compare two commits directly. Compare the next commit with `HEAD` using `--staged`, or include unstaged edits and new files using `--worktree`. Both local modes accept a different `--base`. Each side supplies its own code, rules and approvals.
+
+Use `--strict` to fail on new or worsened findings. Use `--growth` to see which files grew even if they stayed under their limits. The MCP tools are also called `budget` and `diff`.
 
 After reviewing an oversized file, split it if that improves cohesion. Otherwise record the reason for keeping it together.
 

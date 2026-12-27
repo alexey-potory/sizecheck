@@ -1,9 +1,9 @@
 mod policy;
 mod report;
 
-use super::request::DiffRequest;
-use crate::features::files;
-use anyhow::Result;
+use super::request::{DiffRequest, DiffTarget};
+use crate::features::files::{self, Tree};
+use anyhow::{Context, Result};
 use policy::{APPROVALS, CONFIG, Policy};
 use report::Report;
 use serde_json::{Value, json};
@@ -19,7 +19,29 @@ pub(super) fn run(root: &Path, args: &DiffRequest) -> Value {
 }
 
 fn compare(root: &Path, args: &DiffRequest) -> Result<Value> {
-    let (base, mut original, mut target) = files::history(root, &args.base, &args.target)?;
+    let base_tree = || Tree::revision(root, &args.base).context("Cannot load base revision");
+    let (mode, reference, mut original, mut target) = match &args.target {
+        DiffTarget::MergeBase(revision) => {
+            let (base, original, target) = files::history(root, &args.base, revision)?;
+            ("merge_base", Some(base), original, target)
+        }
+        DiffTarget::Exact(revision) => (
+            "exact",
+            None,
+            base_tree()?,
+            Tree::revision(root, revision).context("Cannot load target revision")?,
+        ),
+        DiffTarget::Staged => {
+            let original = base_tree()?;
+            let target = original.index()?;
+            ("staged", None, original, target)
+        }
+        DiffTarget::Worktree => {
+            let original = base_tree()?;
+            let target = original.worktree()?;
+            ("worktree", None, original, target)
+        }
+    };
     let old = Policy::load(&mut original)?;
     let new = Policy::load(&mut target)?;
     let mut report = Report::default();
@@ -41,9 +63,14 @@ fn compare(root: &Path, args: &DiffRequest) -> Result<Value> {
         }
     }
     let mut result = report.finish(args.growth);
-    result["base"] = json!(base);
-    result["merge_base"] = json!(original.commit);
-    result["target"] = json!(target.commit);
+    result["mode"] = json!(mode);
+    if let Some(base) = reference {
+        result["base"] = json!(base);
+        result["merge_base"] = json!(original.label);
+    } else {
+        result["base"] = json!(original.label);
+    }
+    result["target"] = json!(target.label);
     if old.config.human != new.config.human {
         let mode = |human| if human { "human" } else { "agent" };
         result["approval_mode"] =

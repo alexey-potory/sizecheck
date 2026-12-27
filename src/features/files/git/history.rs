@@ -1,22 +1,27 @@
-use crate::shared::workspace::{Source, Stamp};
+mod local;
+
+use crate::shared::workspace::{Source, Stamp, Worktree};
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
 };
 
-use super::super::{IgnoreRules, excluded, parse_gitignore};
+use super::super::{IgnoreRules, excluded, parse_gitignore, safe_path};
 use super::{
     batch::Blobs, decode_path, fields, historical_command, records, run, split_record, stdout,
 };
 
 pub struct Tree {
-    pub commit: String,
+    pub label: String,
     root: PathBuf,
     entries: BTreeMap<String, String>,
     ignores: IgnoreRules,
     blobs: Blobs,
+    local: BTreeMap<String, Stamp>,
 }
+
+const POLICY_FILES: [&str; 2] = [".sizecheck/config.toml", ".sizecheck/approvals.toml"];
 
 impl Tree {
     pub fn entries(&self) -> &BTreeMap<String, String> {
@@ -26,6 +31,10 @@ impl Tree {
     pub fn ignored(&mut self, path: &str) -> Result<bool> {
         self.ignores
             .matches_with(&self.root, path, false, |_| Ok(None))
+    }
+
+    pub fn revision(root: &Path, revision: &str) -> Result<Self> {
+        Self::load(root, resolve(root, revision)?)
     }
 
     fn load(root: &Path, commit: String) -> Result<Self> {
@@ -45,10 +54,7 @@ impl Tree {
                 "Noncanonical path '{path}' in Git tree {commit}"
             );
             let regular = kind == "blob" && matches!(mode, "100644" | "100755");
-            let policy = matches!(
-                path.as_str(),
-                ".sizecheck/config.toml" | ".sizecheck/approvals.toml"
-            );
+            let policy = POLICY_FILES.contains(&path.as_str());
             if path == ".sizecheck" {
                 ensure!(
                     kind == "tree",
@@ -67,30 +73,40 @@ impl Tree {
                 );
             }
         }
-        let mut blobs = Blobs::historical(root);
-        let mut ignores = IgnoreRules::default();
-        for (path, object) in &entries {
-            if path.rsplit('/').next() != Some(".gitignore") {
-                continue;
-            }
-            let absolute = root.join(path);
-            let directory = absolute.parent().context("Git ignore file has no parent")?;
-            let bytes = blobs
-                .read(object)
-                .with_context(|| format!("Cannot read '{path}' at Git commit {commit}"))?;
-            let text = std::str::from_utf8(&bytes)
-                .with_context(|| format!("'{path}' at Git commit {commit} is not valid UTF-8"))?;
-            let rules = parse_gitignore(directory, &absolute, text)
-                .with_context(|| format!("Cannot load '{path}' at Git commit {commit}"))?;
-            ignores.0.insert(directory.to_owned(), Some(rules));
-        }
-        Ok(Self {
-            commit,
+        Self::new(root, commit, entries, BTreeMap::new())
+    }
+
+    fn new(
+        root: &Path,
+        label: String,
+        entries: BTreeMap<String, String>,
+        local: BTreeMap<String, Stamp>,
+    ) -> Result<Self> {
+        let mut tree = Self {
+            label,
             root: root.into(),
             entries,
-            ignores,
-            blobs,
-        })
+            ignores: IgnoreRules::default(),
+            blobs: Blobs::historical(root),
+            local,
+        };
+        let ignores: Vec<_> = tree
+            .entries
+            .keys()
+            .filter(|path| Path::new(path).ends_with(".gitignore"))
+            .cloned()
+            .collect();
+        for path in ignores {
+            let absolute = root.join(&path);
+            let directory = absolute.parent().context("Git ignore file has no parent")?;
+            let bytes = tree.read(&path, None)?;
+            let text = std::str::from_utf8(&bytes)
+                .with_context(|| format!("'{path}' at {} is not valid UTF-8", tree.label))?;
+            let rules = parse_gitignore(directory, &absolute, text)
+                .with_context(|| format!("Cannot load '{path}' at {}", tree.label))?;
+            tree.ignores.0.insert(directory.to_owned(), Some(rules));
+        }
+        Ok(tree)
     }
 }
 
@@ -100,15 +116,17 @@ impl Source for Tree {
     }
 
     fn read(&mut self, path: &str, _expected: Option<Stamp>) -> Result<Vec<u8>> {
-        let object = self.entries.get(path).with_context(|| {
-            format!(
-                "'{path}' is not a regular file at Git commit {}",
-                self.commit
-            )
-        })?;
+        if let Some(&stamp) = self.local.get(path) {
+            safe_path(&self.root, path)?;
+            return Worktree::new(&self.root).read(path, Some(stamp));
+        }
+        let object = self
+            .entries
+            .get(path)
+            .with_context(|| format!("'{path}' is not a regular file at {}", self.label))?;
         self.blobs
             .read(object)
-            .with_context(|| format!("Cannot read '{path}' at Git commit {}", self.commit))
+            .with_context(|| format!("Cannot read '{path}' at {}", self.label))
     }
 
     fn exists(&self, path: &str) -> Result<bool> {
@@ -214,6 +232,26 @@ mod tests {
         assert!(snapshot.ignored("ignored.rs").unwrap());
         assert!(!snapshot.ignored("file.rs").unwrap());
         assert_eq!(snapshot.read("file.rs", None).unwrap(), b"committed\n");
+    }
+
+    #[test]
+    fn worktree_uses_the_index_identity_for_a_renamed_crlf_checkout() {
+        let repo = tempfile::tempdir().unwrap();
+        let root = repo.path();
+        git(root, &["init", "-q"]).unwrap();
+        fs::write(root.join(".gitattributes"), "*.rs text eol=crlf\n").unwrap();
+        fs::write(root.join("old.rs"), "fn main() {}\n").unwrap();
+        commit(root);
+        fs::remove_file(root.join("old.rs")).unwrap();
+        git(root, &["restore", "old.rs"]).unwrap();
+        git(root, &["mv", "old.rs", "renamed.rs"]).unwrap();
+        let original = Tree::revision(root, "HEAD").unwrap();
+        let mut target = original.worktree().unwrap();
+        assert_eq!(target.entries()["renamed.rs"], original.entries()["old.rs"]);
+        assert_eq!(
+            target.read("renamed.rs", None).unwrap(),
+            b"fn main() {}\r\n"
+        );
     }
 
     #[test]

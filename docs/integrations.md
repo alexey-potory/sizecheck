@@ -41,7 +41,7 @@ Resolve the project root once at startup. An explicit `--root` takes precedence.
 
 Example for a project's `AGENTS.md` when the sizecheck MCP service is configured
 
-> After your final code changes, run the sizecheck MCP check. Review each reported file for cohesive responsibilities. Refactor where useful, then check again. Explain why any remaining oversized file should stay together. Record approval only when project policy allows it. Report unresolved reviews and incomplete checks.
+> Before expanding an existing file, use the sizecheck MCP budget tool to see how much room remains. After your final code changes, run the sizecheck MCP check. Review each reported file for cohesive responsibilities. Refactor where useful, then check again. Explain why any remaining oversized file should stay together. Record approval only when project policy allows it. Report unresolved reviews and incomplete checks.
 
 ## Git pre-commit
 
@@ -50,6 +50,13 @@ Use the staged scope to check the contents being committed. If the index contain
 ```sh
 #!/bin/sh
 exec sizecheck check --staged --read-only
+```
+
+To block only new or worsened findings, use the following hook in a repository with an existing commit. It also checks the effect of staged changes to rules and approvals on unchanged files.
+
+```sh
+#!/bin/sh
+exec sizecheck diff --staged --strict
 ```
 
 ## Continuous integration

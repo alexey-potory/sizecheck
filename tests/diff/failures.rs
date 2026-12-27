@@ -1,6 +1,54 @@
 use super::*;
 
 #[test]
+fn staged_policy_directory_cannot_silently_replace_a_config_file() {
+    let dir = repository();
+    let root = dir.path();
+    let path = root.join(".sizecheck/config.toml");
+    fs::create_dir(root.join(".sizecheck")).unwrap();
+    fs::write(&path, "version = 1").unwrap();
+    commit(root, "Add policy");
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    fs::write(path.join("nested"), "version = 1").unwrap();
+    git(root, &["add", "--all"]);
+    let report = diff(root, "HEAD", &["--staged"], 2);
+    assert!(report["message"].as_str().unwrap().contains("config.toml"));
+}
+
+#[test]
+fn local_comparisons_reject_unresolved_index_conflicts() {
+    let dir = repository();
+    let root = dir.path();
+    code(root, "conflict.rs", 280);
+    let base = commit(root, "Common base");
+    code(root, "conflict.rs", 290);
+    let other = commit(root, "First edit");
+    git(root, &["switch", "--detach", &base]);
+    code(root, "conflict.rs", 310);
+    commit(root, "Second edit");
+    let merge = Command::new("git")
+        .current_dir(root)
+        .args([
+            "-c",
+            "user.name=Sizecheck Test",
+            "-c",
+            "user.email=test@example.com",
+            "merge",
+            "--no-commit",
+            &other,
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(merge.status.code(), Some(1));
+    for mode in ["--staged", "--worktree"] {
+        let report = diff(root, "HEAD", &[mode], 2);
+        assert_eq!(report["status"], "incomplete");
+        assert!(report["message"].as_str().unwrap().contains("conflict.rs"));
+    }
+}
+
+#[test]
 fn diff_exits_incomplete_for_unknown_refs_unrelated_history_and_invalid_policy() {
     let dir = repository();
     let root = dir.path();

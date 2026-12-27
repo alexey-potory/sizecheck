@@ -1,7 +1,7 @@
 use super::request::{ApprovalItem, ApprovalRequest, ListRequest, ReviewRequest};
 use crate::{
     features::{
-        approvals::{Book, FileReview},
+        approvals::{Book, FileReview, SizeLimit},
         files, size,
     },
     shared::{
@@ -151,13 +151,18 @@ impl<'a> Inspector<'a> {
     }
 }
 
-pub(super) fn explain(root: &Path, config: &Config, book: &Book, input: &str) -> Result<Value> {
+fn inspect_file(
+    root: &Path,
+    config: &Config,
+    book: &Book,
+    input: &str,
+    report: impl FnOnce(&size::Inspection<'_>, FileReview<'_>) -> Value,
+) -> Result<Value> {
     let path = files::explicit_path(root, input)?;
     ensure!(
         !path.is_empty() && root.join(&path).is_file(),
         "Cannot find file '{path}'."
     );
-    let profile = config.profile(&path);
     let mut inspector = Inspector::new(root, config, book)?;
     let Some(file) = inspector.inspect(&path)? else {
         let exclusion = if files::gitignored(root, &path)? {
@@ -167,23 +172,48 @@ pub(super) fn explain(root: &Path, config: &Config, book: &Book, input: &str) ->
         } else {
             json!({"source":"file_type"})
         };
-        return Ok(json!({"path":path,"status":"ignored","profile":profile,"exclusion":exclusion}));
+        return Ok(json!({
+            "path":path,"status":"ignored","profile":config.profile(&path),"exclusion":exclusion
+        }));
     };
     let review = inspector
         .renames
         .resolve(&inspector.source, file.evidence())?;
-    let count = &file.count;
-    let finding = review.finding(book);
-    Ok(json!({
-        "status": if finding.is_some() { "review_required" } else { "ok" },
-        "reason": finding.as_ref().map(|f| f.reason), "path":path, "language":count.language,
-        "lines":{"total":count.code+count.comments+count.blank,"code":count.code,
-                 "comments":count.comments,"blank":count.blank},
-        "profile":profile, "warn_at_percent":config.warn_at_percent(&path),
-        "rule":file.rule, "approval":review.entry(book),
-        "excess":finding.as_ref().map_or(0, |f| f.excess),
-        "review_id":finding.map(|f| f.review_id)
-    }))
+    Ok(report(&file, review))
+}
+
+pub(super) fn explain(root: &Path, config: &Config, book: &Book, input: &str) -> Result<Value> {
+    inspect_file(root, config, book, input, |file, review| {
+        let path = review.evidence.path;
+        let count = &file.count;
+        let finding = review.finding(book);
+        json!({
+            "status": if finding.is_some() { "review_required" } else { "ok" },
+            "reason": finding.as_ref().map(|f| f.reason), "path":path, "language":count.language,
+            "lines":{"total":count.code+count.comments+count.blank,"code":count.code,
+                     "comments":count.comments,"blank":count.blank},
+            "profile":config.profile(path), "warn_at_percent":config.warn_at_percent(path),
+            "rule":file.rule, "approval":review.entry(book),
+            "excess":finding.as_ref().map_or(0, |f| f.excess),
+            "review_id":finding.map(|f| f.review_id)
+        })
+    })
+}
+
+pub(super) fn budget(root: &Path, config: &Config, book: &Book, input: &str) -> Result<Value> {
+    let mut result = inspect_file(root, config, book, input, |file, review| {
+        let lines = file.count.code;
+        let threshold = file.rule.threshold;
+        let SizeLimit { ceiling, limit, .. } = SizeLimit::new(threshold, review.entry(book));
+        json!({
+            "status": if lines > limit { "review_required" } else { "ok" },
+            "path":review.evidence.path, "lines":lines, "threshold":threshold,
+            "ceiling":ceiling, "limit":limit, "remaining":limit.saturating_sub(lines),
+            "excess":lines.saturating_sub(limit)
+        })
+    })?;
+    result["read_only"] = json!(true);
+    Ok(result)
 }
 
 pub(super) fn approve(

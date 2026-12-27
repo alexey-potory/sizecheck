@@ -10,6 +10,10 @@ pub(super) fn print(request: &Request, result: &Value) -> Result<()> {
     if matches!(request, Request::Check(_) | Request::Baseline { .. }) {
         return print_check(result);
     }
+    if matches!(request, Request::Budget { .. }) {
+        print_budget(result);
+        return Ok(());
+    }
 
     let message = result["message"].as_str().map(|message| {
         let mut text = message.to_owned();
@@ -51,12 +55,17 @@ fn print_diff(result: &Value) {
         eprintln!("Incomplete comparison. {message}");
         return;
     }
-    println!(
-        "Merge base {:.12} -> {:.12} (reference {:.12}).",
-        result["merge_base"].as_str().unwrap_or_default(),
-        result["target"].as_str().unwrap_or_default(),
-        result["base"].as_str().unwrap_or_default()
-    );
+    let base = result["base"].as_str().unwrap_or_default();
+    let target = result["target"].as_str().unwrap_or_default();
+    match result["mode"].as_str() {
+        Some("staged") => println!("Commit {base:.12} -> Git index."),
+        Some("worktree") => println!("Commit {base:.12} -> working tree."),
+        Some("exact") => println!("Commit {base:.12} -> commit {target:.12}."),
+        _ => {
+            let merge_base = result["merge_base"].as_str().unwrap_or_default();
+            println!("Merge base {merge_base:.12} -> {target:.12} (reference {base:.12}).");
+        }
+    }
     let s = &result["summary"];
     println!(
         "Compared {} files. {} new, {} worsened, {} unchanged, {} improved, {} resolved. {} errors.",
@@ -122,6 +131,32 @@ fn print_diff(result: &Value) {
             "Cannot compare '{}'. {}",
             display_path(row),
             row["message"].as_str().unwrap_or_default()
+        );
+    }
+}
+
+fn print_budget(result: &Value) {
+    let path = result["path"].as_str().unwrap_or_default();
+    if result["status"] == "ignored" {
+        match result["exclusion"]["source"].as_str() {
+            Some("workspace") => println!("'{path}' is excluded by workspace ignore rules."),
+            Some("ignore") => {
+                let pattern = result["exclusion"]["pattern"].as_str().unwrap_or_default();
+                println!("'{path}' is excluded by the sizecheck ignore rule '{pattern}'.");
+            }
+            _ => println!("'{path}' is excluded from line counting."),
+        }
+        return;
+    }
+    let lines = &result["lines"];
+    let limit = &result["limit"];
+    let excess = &result["excess"];
+    let remaining = &result["remaining"];
+    if result["status"] == "review_required" {
+        println!("'{path}' has {lines} code lines and exceeds its limit of {limit} by {excess}.");
+    } else {
+        println!(
+            "'{path}' has {lines} code lines and can gain {remaining} before exceeding its limit of {limit}."
         );
     }
 }

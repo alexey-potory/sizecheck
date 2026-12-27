@@ -5,8 +5,8 @@ use serde_json::Value;
 
 use crate::{
     app::request::{
-        ApprovalItem, ApprovalRequest, CheckRequest, ListRequest, Request, ReviewRequest, nonblank,
-        path_scope,
+        ApprovalItem, ApprovalRequest, CheckRequest, DiffRequest, ListRequest, Request,
+        ReviewRequest, nonblank, path_scope,
     },
     features::files::Scope,
 };
@@ -16,6 +16,7 @@ pub(super) enum ToolName {
     Check,
     Diff,
     Explain,
+    Budget,
     ListApprovals,
     Doctor,
     Approve,
@@ -23,10 +24,11 @@ pub(super) enum ToolName {
 }
 
 impl ToolName {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Check,
         Self::Diff,
         Self::Explain,
+        Self::Budget,
         Self::ListApprovals,
         Self::Doctor,
         Self::Approve,
@@ -38,6 +40,7 @@ impl ToolName {
             Self::Check => "check",
             Self::Diff => "diff",
             Self::Explain => "explain",
+            Self::Budget => "budget",
             Self::ListApprovals => "list_approvals",
             Self::Doctor => "doctor",
             Self::Approve => "approve",
@@ -58,8 +61,21 @@ impl ToolName {
         let args = Value::Object(arguments);
         Ok(match self {
             Self::Check => Request::Check(decode::<CheckInput>(args)?.try_into()?),
-            Self::Diff => Request::Diff(decode(args)?),
+            Self::Diff => {
+                let diff: DiffInput = decode(args)?;
+                Request::Diff(DiffRequest::new(
+                    diff.base,
+                    diff.target,
+                    diff.exact,
+                    diff.staged,
+                    diff.worktree,
+                    diff.growth,
+                )?)
+            }
             Self::Explain => Request::Explain {
+                path: decode::<PathInput>(args)?.path,
+            },
+            Self::Budget => Request::Budget {
                 path: decode::<PathInput>(args)?.path,
             },
             Self::ListApprovals => {
@@ -112,6 +128,19 @@ struct PathInput {
 #[serde(deny_unknown_fields)]
 struct BatchInput {
     reviews: Vec<Value>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct DiffInput {
+    #[serde(deserialize_with = "optional_non_null")]
+    base: Option<String>,
+    #[serde(deserialize_with = "optional_non_null")]
+    target: Option<String>,
+    exact: bool,
+    staged: bool,
+    worktree: bool,
+    growth: bool,
 }
 
 #[derive(Deserialize)]
@@ -182,4 +211,32 @@ fn optional_non_null<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
     input: D,
 ) -> Result<Option<T>, D::Error> {
     T::deserialize(input).map(Some)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::request::DiffTarget;
+    use serde_json::json;
+
+    #[test]
+    fn diff_validates_mcp_flags_and_defaults_the_worktree_base() {
+        let request = |args: Value| ToolName::Diff.request(args.as_object().unwrap().clone());
+        let Request::Diff(diff) = request(json!({"worktree": true})).unwrap() else {
+            panic!("expected a diff request");
+        };
+        assert_eq!(diff.base, "HEAD");
+        assert!(matches!(diff.target, DiffTarget::Worktree));
+
+        for args in [
+            json!({"worktree": true, "staged": true}),
+            json!({"worktree": true, "exact": true}),
+            json!({"staged": true, "target": "HEAD"}),
+            json!({"worktree": true, "base": null}),
+            json!({"base": "HEAD", "staged": null}),
+            json!({"base": "HEAD", "exact": true, "target": " "}),
+        ] {
+            assert!(request(args.clone()).is_err(), "{args}");
+        }
+    }
 }

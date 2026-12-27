@@ -23,16 +23,28 @@ pub(super) fn tool(name: ToolName) -> Tool {
             "type": "object", "required": ["path"], "properties": { "path": path }
         })
     };
+    let enabled =
+        |field: &str| json!({ "required": [field], "properties": { (field): { "const": true } } });
     let (description, input, read_only) = match name {
         ToolName::Diff => (
-            "Compare committed sizes and policy from the Git merge base to the target. Excludes local edits. New and worsened findings require review.",
+            "Compare file sizes and policy between Git revisions or with local changes. New and worsened findings require review.",
             json!({
-                "type": "object", "required": ["base"],
+                "type": "object",
                 "properties": {
-                    "base": { "type": "string", "minLength": 1, "description": "Reference branch or commit." },
-                    "target": { "type": "string", "minLength": 1, "default": "HEAD" },
+                    "base": { "type": "string", "pattern": "\\S", "description": "Reference branch or commit. Defaults to HEAD for staged and worktree comparisons." },
+                    "target": { "type": "string", "pattern": "\\S", "description": "Commit to review in a comparison between commits. Defaults to HEAD." },
+                    "exact": { "type": "boolean", "default": false, "description": "Start the comparison at the specified base commit." },
+                    "staged": { "type": "boolean", "default": false, "description": "Compare the base with the Git index." },
+                    "worktree": { "type": "boolean", "default": false, "description": "Compare the base with the working tree." },
                     "growth": { "type": "boolean", "default": false, "description": "List files that gained code lines, including additions." }
-                }
+                },
+                "if": { "anyOf": [enabled("staged"), enabled("worktree")] },
+                "then": { "not": { "anyOf": [
+                    { "required": ["target"] },
+                    enabled("exact"),
+                    { "allOf": [enabled("staged"), enabled("worktree")] }
+                ] } },
+                "else": { "required": ["base"] }
             }),
             true,
         ),
@@ -60,6 +72,11 @@ pub(super) fn tool(name: ToolName) -> Tool {
         ),
         ToolName::Explain => (
             "Show the measurements and size rule applied to a file.",
+            path_schema(),
+            true,
+        ),
+        ToolName::Budget => (
+            "Show how many code lines a file can gain before it needs review. Uses its current rule and any applicable size exception.",
             path_schema(),
             true,
         ),
@@ -127,6 +144,7 @@ pub(super) fn tool(name: ToolName) -> Tool {
         for field in ["base", "merge_base", "target"] {
             fields[field] = json!({ "type": "string" });
         }
+        fields["mode"] = json!({ "enum": ["merge_base", "exact", "staged", "worktree"] });
         fields["summary"] = json!({ "type": "object" });
         fields["approval_mode"] = json!({ "type": "object" });
         for field in [
@@ -137,6 +155,16 @@ pub(super) fn tool(name: ToolName) -> Tool {
             "errors",
         ] {
             fields[field] = json!({ "type": "array" });
+        }
+    }
+    if matches!(name, ToolName::Budget) {
+        let fields = &mut output["properties"];
+        fields["path"] = json!({ "type": "string" });
+        fields["read_only"] = json!({ "const": true });
+        fields["ceiling"] = json!({ "type": ["integer", "null"], "minimum": 0 });
+        fields["exclusion"] = json!({ "type": "object" });
+        for field in ["lines", "threshold", "limit", "remaining", "excess"] {
+            fields[field] = json!({ "type": "integer", "minimum": 0 });
         }
     }
     if matches!(name, ToolName::Check) {

@@ -5,7 +5,8 @@ The CLI and MCP tools use the same [size review rules](size-review.md). The CLI 
 | Tool | Purpose |
 | --- | --- |
 | `check` | Report files that need review and any incomplete measurements. |
-| `diff` | Compare committed file sizes and review policy from a Git merge base to a target. |
+| `diff` | Compare file sizes and review policy across commits, the Git index or the working tree. |
+| `budget` | Show how many code lines a file can gain before it needs review. |
 | `explain` | Show a file's counts, applicable rule, exception, and review status. |
 | `approve` | Record a reason for keeping a reviewed file at its measured size. |
 | `revoke` | Withdraw an exception. |
@@ -37,6 +38,20 @@ The optional `warn_at_percent` setting under `[defaults]` enables early warnings
 | Complete, review required | 0 | 1 |
 | Incomplete or failed | 2 | 2 |
 
+## File budget
+
+Run `sizecheck budget src/parser.rs --json` or call `budget` through MCP with `{"path":"src/parser.rs"}`. The command measures the working file and uses the same rules and pending rename checks as `explain`. It never writes to the cache or changes a ceiling.
+
+The result includes the current `lines`, the rule's `threshold`, any applicable `ceiling` and the effective `limit`. A stricter rule can make the ceiling inapplicable. For example, a 350-line file with a valid ceiling of 400 and a threshold of 300 has 50 lines remaining until a writable check lowers that ceiling.
+
+| Lines | Limit | Remaining | Excess | Status |
+| ---: | ---: | ---: | ---: | --- |
+| 280 | 300 | 20 | 0 | `ok` |
+| 300 | 300 | 0 | 0 | `ok` |
+| 320 | 300 | 0 | 20 | `review_required` |
+
+Ignored files return `ignored` with an exclusion reason and no numeric budget. A successful query exits 0 even when review is required. A missing file or invalid input exits 2.
+
 ## Git comparisons
 
 Run `sizecheck diff --base origin/main --target HEAD --growth --json` or call the read-only MCP tool `diff` with the following arguments.
@@ -45,9 +60,22 @@ Run `sizecheck diff --base origin/main --target HEAD --growth --json` or call th
 { "base": "origin/main", "target": "HEAD", "growth": true }
 ```
 
-Only `base` is required. The target defaults to `HEAD` and growth reporting is off by default. Use branches, tags or commit IDs available locally. The report identifies the requested `base`, the unique `merge_base` and the `target` by full commit ID. With diverged branches, comparison starts at their common ancestor so changes made only on the base branch stay out of the report.
+Choose one comparison mode. Use branches, tags or commit IDs available locally.
 
-The command reads tracked regular files within the project root. Each revision supplies its own `.gitignore` files, `.sizecheck/config.toml` and `.sizecheck/approvals.toml`. Missing settings use defaults and missing approvals mean no exceptions. Both revisions use the running executable's counters and built-in profiles. Local edits, staged files and SQLite measurements do not affect the comparison. The command leaves the checkout and project state untouched and never issues a `review_id`.
+| CLI example | MCP arguments | Compared snapshots |
+| --- | --- | --- |
+| `diff --base main` | `{"base":"main"}` | Common ancestor of main and HEAD → HEAD |
+| `diff --base A --target B --exact` | `{"base":"A","target":"B","exact":true}` | Commit A → commit B, even for unrelated histories |
+| `diff --staged` | `{"staged":true}` | HEAD → index, including staged rules and approvals |
+| `diff --worktree --base A` | `{"worktree":true,"base":"A"}` | Commit A → working tree, including new files visible to Git |
+
+Between commits, `base` is required and `target` defaults to `HEAD`. The default mode excludes changes made only on the base branch. Both local modes compare directly against `base` (default `HEAD`) and reject an explicit target or `exact` mode. Growth reporting is optional in all modes.
+
+The report includes `mode` (`merge_base`, `exact`, `staged` or `worktree`) and the full `base` commit ID. The `target` is a full commit ID, `staged` or `worktree`. Only the default mode returns a `merge_base` ID.
+
+Each side supplies its own regular files under the project root, including `.gitignore`, `.sizecheck/config.toml` and `.sizecheck/approvals.toml`. Missing settings use defaults and missing approvals mean no exceptions. Both sides use the running executable's counters and built-in profiles. The command skips SQLite, leaves project state untouched and never issues a `review_id`.
+
+Commit comparisons ignore local changes. The staged comparison uses the index even if the working copy has different rules. The working tree comparison uses files on disk, including staged changes still present on disk and untracked files that Git lists with standard exclusions. Git may run configured clean filters while detecting working tree changes. Use `check --staged` to review staged files under the current working tree rules.
 
 ### Reading the report
 
@@ -61,7 +89,7 @@ The summary counts compared files and findings by change. A finding's `excess` i
 | `improved` | The excess shrank but remains positive. |
 | `resolved` | Only the original file exceeded its limit. Check for deletion, exclusion or a policy change. |
 
-Each finding has `before` and `after` measurements with code lines, threshold, applicable ceiling, limit and excess. A missing, excluded or binary file has a null measurement. The `added` and `deleted` flags refer to regular files. An exact move with unique content in both trees includes `previous_path`. Ambiguous moves and moves with edits count as deletions and additions. A target approval must be committed at the destination path.
+Each finding has `before` and `after` measurements with code lines, threshold, applicable ceiling, limit and excess. A missing, excluded or binary file has a null measurement. The `added` and `deleted` flags refer to regular files. An exact move with unique content in both trees includes `previous_path`. Ambiguous moves and moves with edits count as deletions and additions. A target approval must appear at the destination path in the target's approvals file.
 
 The optional `growth` list shows positive code-line deltas, largest first. Added files start at zero. Existing files need a measured starting size. Growth alone never changes the exit status.
 
@@ -77,7 +105,7 @@ For example, suppose a file grows from 290 to 340 lines while its threshold rise
 | `under_base_policy` | 340 | 300 | 40 |
 | `after` | 340 | 350 | 0 |
 
-Only new and worsened endpoint findings set `review_required` and cause exit 1 with CLI `--strict`. A complete comparison otherwise exits 0. Unknown revisions, missing or ambiguous merge bases, invalid committed policy and measurement errors give `incomplete` and exit 2. File-level errors include the affected path and preserve other results. For a shallow clone, fetch the base reference and enough history to establish the common ancestor before retrying.
+Only new and worsened endpoint findings set `review_required` and cause exit 1 with CLI `--strict`. A complete comparison otherwise exits 0. Unknown revisions, a missing or ambiguous merge base in the default mode, unresolved local conflicts, invalid policy and measurement errors give `incomplete` and exit 2. File-level measurement errors include the affected path and preserve other results. For a shallow clone, fetch the base reference and enough history to establish the common ancestor before retrying.
 
 ## Approval requests
 

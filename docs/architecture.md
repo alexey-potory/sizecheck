@@ -26,7 +26,7 @@ The application calls feature APIs. Features may depend on shared modules. Share
 - `features::size::plan` detects the language once and asks the configuration for a matching rule. Explicit rules can include documentation and unknown formats. Language detection stays independent of threshold selection.
 - `features::size::Measurements` reads eligible files through the source and owns counting and caching. Its inspection exposes counts for reporting and a smaller `SizeEvidence` value for review.
 - `features::approvals` evaluates the evidence and the current exception. It owns warnings, review IDs and ceiling changes. The application resolves renames, coordinates persistence and aggregates the resulting outcomes for CLI and MCP.
-- `app::diff` compares pinned trees with their committed policies. It reuses uncached measurements and the approval limit calculation. Evaluating the target under both policies separates the effect of code changes from [policy changes](interfaces.md#reviewing-policy).
+- `app::diff` compares commits, the Git index and the working tree with their respective policies. It reuses uncached measurements and the approval limit calculation. Evaluating the target under both policies separates the effect of code changes from [policy changes](interfaces.md#reviewing-policy).
 
 ## File size review
 

@@ -4,6 +4,8 @@ use std::{fs, path::Path, process::Command};
 #[path = "diff/failures.rs"]
 mod failures;
 mod mcp_support;
+#[path = "diff/modes.rs"]
+mod modes;
 use mcp_support::McpClient;
 
 fn git(root: &Path, args: &[&str]) -> String {
@@ -76,72 +78,6 @@ fn item<'a>(report: &'a Value, list: &str, path: &str) -> &'a Value {
         .iter()
         .find(|item| item["path"] == path)
         .unwrap_or_else(|| panic!("Missing {path} in {list}: {report}"))
-}
-
-#[test]
-fn diff_uses_the_merge_base_and_committed_content_for_cli_and_mcp() {
-    let dir = repository();
-    let root = dir.path();
-    code(root, "parser.rs", 290);
-    let common = commit(root, "Common ancestor");
-    code(root, "parser.rs", 650);
-    code(root, "base-only.rs", 700);
-    let base = commit(root, "Change on base side");
-    git(root, &["switch", "--detach", &common]);
-    fs::write(
-        root.join("parser.rs"),
-        "const N: u32 = 1;\n\n// skipped\n".repeat(340),
-    )
-    .unwrap();
-    let target = commit(root, "Change on target side");
-
-    let cli = diff(
-        root,
-        &base,
-        &["--target", &target, "--growth", "--strict"],
-        1,
-    );
-    assert_eq!(cli["status"], "review_required");
-    assert_eq!(cli["read_only"], true);
-    assert_eq!(cli["base"], base);
-    assert_eq!(cli["merge_base"], common);
-    assert_eq!(cli["target"], target);
-    assert_eq!(cli["findings"].as_array().unwrap().len(), 1);
-    let finding = item(&cli, "findings", "parser.rs");
-    assert_eq!(finding["change"], "new");
-    assert_eq!(finding["before"]["lines"], 290);
-    assert_eq!(finding["after"]["lines"], 340);
-    assert_eq!(finding["after"]["excess"], 40);
-    assert!(finding.get("review_id").is_none());
-    assert!(finding["after"].get("review_id").is_none());
-    assert_eq!(item(&cli, "growth", "parser.rs")["delta"], 50);
-    assert!(!root.join(".sizecheck").exists());
-
-    code(root, "parser.rs", 999);
-    git(root, &["add", "parser.rs"]);
-    code(root, "local-only.rs", 777);
-    fs::create_dir_all(root.join(".sizecheck/local")).unwrap();
-    fs::write(root.join(".sizecheck/config.toml"), "(invalid TOML)").unwrap();
-    fs::write(root.join(".sizecheck/local/cache.sqlite"), "broken cache").unwrap();
-    let status_before = git(root, &["status", "--short"]);
-    assert_eq!(diff(root, &base, &["--growth"], 0), cli);
-    let mut mcp = McpClient::start(root);
-    let tools = mcp.request("tools/list", json!({}));
-    assert!(
-        tools["result"]["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|tool| tool["name"] == "diff" && tool["annotations"]["readOnlyHint"] == true)
-    );
-    let result = mcp.call("diff", json!({"base":base, "growth":true}));
-    assert_eq!(result["isError"], false, "{result}");
-    assert_eq!(result["structuredContent"], cli);
-    assert_eq!(git(root, &["status", "--short"]), status_before);
-    assert_eq!(
-        fs::read(root.join(".sizecheck/local/cache.sqlite")).unwrap(),
-        b"broken cache"
-    );
 }
 
 #[test]

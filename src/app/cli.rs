@@ -33,14 +33,23 @@ struct Cli {
 enum Command {
     /// Check the project or a selected scope.
     Check(CheckArgs),
-    /// Compare committed sizes and policy from the merge base to the target.
+    /// Compare file sizes and policy between Git revisions or with local changes.
     Diff {
-        /// Reference branch or commit.
+        /// Reference branch or commit. Defaults to HEAD for local comparisons.
+        #[arg(long, required_unless_present_any = ["staged", "worktree"])]
+        base: Option<String>,
+        /// Commit to review. Defaults to HEAD.
+        #[arg(long, conflicts_with_all = ["staged", "worktree"])]
+        target: Option<String>,
+        /// Start the comparison at the specified base commit.
+        #[arg(long, conflicts_with_all = ["staged", "worktree"])]
+        exact: bool,
+        /// Compare the reference commit with the Git index.
+        #[arg(long, conflicts_with = "worktree")]
+        staged: bool,
+        /// Compare the reference commit with the working tree.
         #[arg(long)]
-        base: String,
-        /// Commit to review.
-        #[arg(long, default_value = "HEAD")]
-        target: String,
+        worktree: bool,
         /// Also list files that gained code lines, including new files.
         #[arg(long)]
         growth: bool,
@@ -50,6 +59,8 @@ enum Command {
     },
     /// Show which rule and exception apply to a file.
     Explain { path: String },
+    /// Show how many code lines a file can gain before it needs review.
+    Budget { path: String },
     /// Keep a file at its reviewed size.
     Approve(ApproveArgs),
     /// Withdraw the size exception for a file.
@@ -175,14 +186,13 @@ impl Command {
             Self::Diff {
                 base,
                 target,
+                exact,
+                staged,
+                worktree,
                 growth,
                 strict,
             } => {
-                let request = DiffRequest {
-                    base: required(base, "base")?,
-                    target: required(target, "target")?,
-                    growth,
-                };
+                let request = DiffRequest::new(base, target, exact, staged, worktree, growth)?;
                 return Ok((Request::Diff(request), strict));
             }
             Self::Check(args) => {
@@ -206,6 +216,9 @@ impl Command {
                 return Ok((request, args.strict));
             }
             Self::Explain { path } => Request::Explain {
+                path: required(path, "path")?,
+            },
+            Self::Budget { path } => Request::Budget {
                 path: required(path, "path")?,
             },
             Self::Approve(args) => Request::Approve(args.request()?),
@@ -297,6 +310,29 @@ fn exit_status(result: &Value, strict: bool) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::request::DiffTarget;
+
+    #[test]
+    fn local_diffs_default_to_head_and_reject_commit_target_flags() {
+        let cli = Cli::try_parse_from(["sizecheck", "diff", "--staged"]).unwrap();
+        let (Request::Diff(request), _) = cli.command.request().unwrap() else {
+            panic!("expected a diff request");
+        };
+        assert_eq!(request.base, "HEAD");
+        assert!(matches!(request.target, DiffTarget::Staged));
+
+        for flags in [
+            &["--worktree", "--staged"][..],
+            &["--worktree", "--exact"],
+            &["--staged", "--target", "HEAD"],
+            &["--target", "HEAD"],
+        ] {
+            let args = ["sizecheck", "diff"]
+                .into_iter()
+                .chain(flags.iter().copied());
+            assert!(Cli::try_parse_from(args).is_err(), "{flags:?}");
+        }
+    }
 
     #[test]
     fn strict_mode_distinguishes_findings_from_incomplete_checks() {

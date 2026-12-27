@@ -1,4 +1,4 @@
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Deserializer, de::Error};
 
 use crate::features::files::Scope;
@@ -7,6 +7,9 @@ pub(super) enum Request {
     Check(CheckRequest),
     Diff(DiffRequest),
     Explain {
+        path: String,
+    },
+    Budget {
         path: String,
     },
     Approve(ApprovalRequest),
@@ -35,19 +38,62 @@ pub(super) enum Request {
     },
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(super) struct DiffRequest {
-    #[serde(deserialize_with = "nonblank")]
     pub base: String,
-    #[serde(default = "head", deserialize_with = "nonblank")]
-    pub target: String,
-    #[serde(default)]
+    pub target: DiffTarget,
     pub growth: bool,
 }
 
-fn head() -> String {
-    "HEAD".into()
+pub(super) enum DiffTarget {
+    MergeBase(String),
+    Exact(String),
+    Staged,
+    Worktree,
+}
+
+impl DiffRequest {
+    pub fn new(
+        base: Option<String>,
+        target: Option<String>,
+        exact: bool,
+        staged: bool,
+        worktree: bool,
+        growth: bool,
+    ) -> Result<Self> {
+        ensure!(
+            base.as_ref().is_none_or(|value| !value.trim().is_empty()),
+            "Provide a nonempty 'base'."
+        );
+        ensure!(
+            target.as_ref().is_none_or(|value| !value.trim().is_empty()),
+            "Provide a nonempty 'target'."
+        );
+        ensure!(
+            !(staged && worktree),
+            "Choose either 'staged' or 'worktree'."
+        );
+        let local = staged || worktree;
+        ensure!(
+            !local || (!exact && target.is_none()),
+            "Use 'target' and 'exact' only for comparisons between commits."
+        );
+        let base = if local {
+            base.unwrap_or_else(|| "HEAD".into())
+        } else {
+            base.context("Provide a 'base' revision for a comparison between commits.")?
+        };
+        let target = match (staged, worktree, exact) {
+            (true, _, _) => DiffTarget::Staged,
+            (_, true, _) => DiffTarget::Worktree,
+            (_, _, true) => DiffTarget::Exact(target.unwrap_or_else(|| "HEAD".into())),
+            _ => DiffTarget::MergeBase(target.unwrap_or_else(|| "HEAD".into())),
+        };
+        Ok(Self {
+            base,
+            target,
+            growth,
+        })
+    }
 }
 
 pub(super) struct CheckRequest {
