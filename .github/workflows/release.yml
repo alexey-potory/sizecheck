@@ -1,0 +1,110 @@
+name: Build and release
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: python3 .github/scripts/test_plan_release.py
+      - id: release
+        if: github.event_name == 'push' && !github.event.deleted
+        run: python3 .github/scripts/plan_release.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.release.outputs.version != ''
+        with:
+          name: release-plan
+          path: |
+            Cargo.toml
+            Cargo.lock
+            release-notes.md
+          if-no-files-found: error
+
+  build:
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            asset: sizecheck-linux-x64
+            binary: target/release/sizecheck
+          - os: macos-15
+            asset: sizecheck-macos-arm64
+            binary: target/release/sizecheck
+          - os: windows-2025
+            asset: sizecheck-windows-x64.exe
+            binary: target/x86_64-pc-windows-msvc/release/sizecheck.exe
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.plan.outputs.version != ''
+        with:
+          name: release-plan
+      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+      - run: rustup default stable
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets
+      - run: cargo test --locked
+      - name: Build and check the executable
+        if: github.event_name == 'push'
+        shell: bash
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          BINARY: ${{ matrix.binary }}
+        run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            cargo portable
+          else
+            cargo build --release --locked
+          fi
+          actual=$("$BINARY" --version)
+          echo "$actual"
+          [[ -z "$VERSION" || "$actual" == "sizecheck $VERSION" ]]
+          cp "$BINARY" "${{ matrix.asset }}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'push'
+        with:
+          name: ${{ matrix.asset }}
+          path: ${{ matrix.asset }}
+          if-no-files-found: error
+
+  publish:
+    needs: [plan, build]
+    if: github.event_name == 'push' && needs.plan.outputs.version != ''
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-plan
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: sizecheck-*
+          merge-multiple: true
+          path: dist
+      - name: Publish the tested version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: bash .github/scripts/publish.sh
