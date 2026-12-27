@@ -2,7 +2,7 @@
 set -euo pipefail
 
 tag="v${VERSION:?Missing release version}"
-assets=(sizecheck-windows-x64.exe sizecheck-linux-x64 sizecheck-macos-arm64)
+assets=(sizecheck-windows-x64.exe sizecheck-linux-x64)
 (cd dist && sha256sum "${assets[@]}" > SHA256SUMS)
 git add Cargo.toml Cargo.lock
 

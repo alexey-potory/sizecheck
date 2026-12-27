@@ -42,9 +42,6 @@ jobs:
           - os: ubuntu-24.04
             asset: sizecheck-linux-x64
             binary: target/release/sizecheck
-          - os: macos-15
-            asset: sizecheck-macos-arm64
-            binary: target/release/sizecheck
           - os: windows-2025
             asset: sizecheck-windows-x64.exe
             binary: target/x86_64-pc-windows-msvc/release/sizecheck.exe

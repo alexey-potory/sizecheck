@@ -28,7 +28,7 @@ Verify the final message with `git log -1 --format=%B` after committing.
 ## Release versions
 
 The [workflow](../.github/workflows/release.yml) checks formatting, runs
-Clippy and tests on Windows x64, Linux x64 and macOS ARM64 for pull requests
+Clippy and tests on Windows x64 and Linux x64 for pull requests
 targeting `master` and direct pushes to `master`. Pull requests are optional.
 Each push also builds release binaries. The first successful push publishes
 `v0.1.0`. Later releases use the largest applicable bump once across all
@@ -50,7 +50,7 @@ Leave package versions and release tags to the workflow. It uses the
 reachable `vX.Y.Z` tag matching `Cargo.toml` as its starting point. When
 the version changes, the workflow builds with the updated `Cargo.toml` and
 `Cargo.lock`, then pushes a `chore(release)` commit and its tag together
-after all three builds pass. The CLI and MCP report `X.Y.Z`. Package
+after both builds pass. The CLI and MCP report `X.Y.Z`. Package
 releases leave the project and cache schema versions unchanged.
 
 ### Merging a branch
@@ -79,7 +79,7 @@ the workflow to push to `master` and create `v*` tags. It uses the built-in
 push reaches `master` during the build, the newer run covers the combined
 changes.
 
-The GitHub Release groups changes by kind and includes three executables
+The GitHub Release groups changes by kind and includes two executables
 and `SHA256SUMS`. If uploading assets fails after the tag was pushed, use
 **Re-run failed jobs** on the original Actions run. This reuses the tested
 artifacts and finishes the draft. Keep the existing tag in place.

@@ -114,7 +114,7 @@ Read the [review guide](size-review.md), [storage guide](storage.md), [interface
 
 ## Building from source
 
-Use stable Rust and a C compiler for bundled SQLite. On Linux and macOS, run `cargo build --release --locked` in the Sizecheck source tree. The executable is `target/release/sizecheck`.
+Use stable Rust and a C compiler for bundled SQLite. On Linux, run `cargo build --release --locked` in the Sizecheck source tree. The executable is `target/release/sizecheck`.
 
 On Windows x64, install the MSVC x64 C++ build tools and the Windows SDK, then run the following command.
 

@@ -21,9 +21,8 @@ Download one executable from the [latest release](https://github.com/alexey-poto
 | --- | --- |
 | Windows x64 | [sizecheck-windows-x64.exe](https://github.com/alexey-potory/sizecheck/releases/latest/download/sizecheck-windows-x64.exe) |
 | Linux x64 | [sizecheck-linux-x64](https://github.com/alexey-potory/sizecheck/releases/latest/download/sizecheck-linux-x64) |
-| macOS Apple silicon | [sizecheck-macos-arm64](https://github.com/alexey-potory/sizecheck/releases/latest/download/sizecheck-macos-arm64) |
 
-Rename the file to `sizecheck.exe` on Windows or `sizecheck` on Linux and macOS. On Linux and macOS, run `chmod +x sizecheck`. Place it in a directory on your `PATH`, restart any open clients and run `sizecheck --version`.
+On Windows, rename the file to `sizecheck.exe`. On Linux, rename it to `sizecheck` and run `chmod +x sizecheck`. Place it in a directory on your `PATH`, restart any open clients and run `sizecheck --version`.
 
 [SHA-256 checksums](https://github.com/alexey-potory/sizecheck/releases/latest/download/SHA256SUMS) · [Build from source](docs/usage.md#building-from-source)
 
