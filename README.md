@@ -52,8 +52,17 @@ Adopting Sizecheck in an existing codebase? Run `sizecheck baseline` after initi
 
 ## Use with Codex
 
-Run `sizecheck init --codex` in a trusted project to initialize Sizecheck and register its local MCP server. The CLI and MCP tools use the same rules and approvals. Try asking Codex the following.
+After [installing the executable](#install), add the Sizecheck marketplace and install the plugin with the Codex CLI.
 
-> Check the file budget before editing the parser. After the change, review any new size findings and explain whether the file should be split.
+```sh
+codex plugin marketplace add alexey-potory/sizecheck
+codex plugin add sizecheck@sizecheck-plugins
+```
+
+In a new chat, try this request.
+
+> $sizecheck:sizecheck Review my staged changes for new or worsened size findings and explain which files should be split.
+
+The skill works with the CLI alone. To enable the local MCP server too, run `sizecheck init --codex` in a trusted project. See [Codex installation options](docs/integrations.md#codex) for the plugin browser and standalone skill.
 
 [Usage and configuration](docs/usage.md) · [Codex, Git hooks and CI](docs/integrations.md) · [CLI and MCP reference](docs/interfaces.md) · [Review rules](docs/size-review.md) · [MIT license](LICENSE)

@@ -1,0 +1,3 @@
+interface:
+  display_name: "Sizecheck"
+  short_description: "Check source line budgets and review file growth"

@@ -4,6 +4,32 @@ The CLI and MCP service share the [same review rules](size-review.md). Setup lea
 
 ## Codex
 
+### Install the plugin
+
+The [Sizecheck plugin](../plugins/sizecheck/plugin.json) supplies one skill. It uses an existing Sizecheck MCP connection for the project or runs the [installed executable](../README.md#install). Installing the plugin leaves project rules and MCP settings alone.
+
+Add the [marketplace](../.agents/plugins/marketplace.json) with `codex plugin marketplace add alexey-potory/sizecheck`. To use a local checkout instead, run `codex plugin marketplace add .` from its root and keep that directory available.
+
+Choose how to install the plugin.
+
+- **Desktop** — Restart the app, open **Plugins**, select **Sizecheck Plugins** as the source and install **Sizecheck**.
+- **CLI** — Run `codex plugin add sizecheck@sizecheck-plugins` and verify with `codex plugin list --marketplace sizecheck-plugins`.
+
+Start a new chat and ask `$sizecheck:sizecheck` to check a file's budget.
+
+### Install the standalone skill
+
+To skip the marketplace, copy the entire [sizecheck skill directory](../plugins/sizecheck/skills/sizecheck) from a checkout to one of the [Codex skill locations](https://developers.openai.com/codex/skills/).
+
+| Scope | Destination |
+| --- | --- |
+| Current project | `.agents/skills/sizecheck/` under the project root |
+| All your projects | `~/.agents/skills/sizecheck/` |
+
+Keep `SKILL.md` and `agents/openai.yaml` together. Invoke the standalone skill as `$sizecheck`. Choose one installation method to avoid duplicate entries.
+
+### Optional MCP server
+
 Install one `sizecheck` executable on the user's PATH for both CLI and MCP. Each local MCP process serves one project over stdio. Its rules, approvals, and cache belong to [that project](storage.md). Both registration options use the same executable.
 
 | Scope | Configuration file | Use |

@@ -1,0 +1,31 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "sizecheck",
+  "version": "0.1.0",
+  "description": "Review source file growth and line limits with the Sizecheck CLI or MCP server.",
+  "author": {
+    "name": "Alexey Potory",
+    "url": "https://github.com/alexey-potory"
+  },
+  "homepage": "https://github.com/alexey-potory/sizecheck#use-with-codex",
+  "repository": "https://github.com/alexey-potory/sizecheck",
+  "license": "MIT",
+  "keywords": ["sizecheck", "code-review", "lines-of-code", "git"],
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Sizecheck",
+        "shortDescription": "Check source line budgets and review file growth",
+        "longDescription": "See how much a file can grow, compare staged or branch changes, and decide whether an oversized file should be split. Requires the Sizecheck executable on PATH or a configured Sizecheck MCP server.",
+        "developerName": "Alexey Potory",
+        "category": "Developer Tools",
+        "websiteURL": "https://github.com/alexey-potory/sizecheck",
+        "defaultPrompt": [
+          "Check the line budgets of the files I changed.",
+          "Review staged changes for new or worsened size findings.",
+          "Find oversized source files and suggest where to split them."
+        ]
+      }
+    }
+  }
+}

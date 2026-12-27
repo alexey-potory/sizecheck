@@ -1,0 +1,20 @@
+{
+  "name": "sizecheck-plugins",
+  "interface": {
+    "displayName": "Sizecheck Plugins"
+  },
+  "plugins": [
+    {
+      "name": "sizecheck",
+      "source": {
+        "source": "local",
+        "path": "./plugins/sizecheck"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Developer Tools"
+    }
+  ]
+}
