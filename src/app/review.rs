@@ -2,9 +2,12 @@ use super::request::{ApprovalItem, ApprovalRequest, ListRequest, ReviewRequest};
 use crate::{
     features::{
         approvals::{Book, FileReview},
-        files,
+        files, size,
     },
-    shared::{Config, Measurement, Measurements, Rule},
+    shared::{
+        Config, SizeEvidence,
+        workspace::{Source, Worktree},
+    },
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
@@ -13,7 +16,6 @@ use std::{collections::HashMap, path::Path};
 #[derive(Default)]
 pub(super) struct Renames {
     sources: HashMap<String, (String, String)>,
-    staged: bool,
 }
 
 impl Renames {
@@ -23,12 +25,13 @@ impl Renames {
         book: &Book,
         index: Option<&files::Selection>,
     ) -> Result<Self> {
+        let worktree = Worktree::new(root);
         if book.files.is_empty()
             || (index.is_none()
                 && book
                     .files
                     .keys()
-                    .all(|path| files::exists_exact(root, path).unwrap_or(true)))
+                    .all(|path| worktree.exists(path).unwrap_or(true)))
         {
             return Ok(Self::default());
         }
@@ -44,37 +47,29 @@ impl Renames {
         for (from, to, hash) in candidates {
             if book.files.contains_key(&from)
                 && !book.files.contains_key(&to)
-                && config.rule(&from)? == config.rule(&to)?
+                && size::plan(config, &from)?.map(|p| p.rule)
+                    == size::plan(config, &to)?.map(|p| p.rule)
             {
                 sources.insert(to, (from, hash));
             }
         }
-        Ok(Self {
-            sources,
-            staged: index.is_some(),
-        })
+        Ok(Self { sources })
     }
 
     pub fn resolve<'a>(
         &'a self,
-        root: &Path,
-        path: &'a str,
-        count: &'a Measurement,
-        rule: &'a Rule,
+        source: &dyn Source,
+        evidence: SizeEvidence<'a>,
     ) -> Result<FileReview<'a>> {
-        let renamed_from = match self.sources.get(path) {
-            Some((from, hash))
-                if *hash == count.hash && (self.staged || !files::exists_exact(root, from)?) =>
-            {
+        let renamed_from = match self.sources.get(evidence.path) {
+            Some((from, hash)) if hash == evidence.hash && !source.exists(from)? => {
                 Some(from.as_str())
             }
             _ => None,
         };
         Ok(FileReview {
-            path,
+            evidence,
             renamed_from,
-            count,
-            rule,
         })
     }
 }
@@ -82,7 +77,8 @@ impl Renames {
 struct Inspector<'a> {
     root: &'a Path,
     config: &'a Config,
-    counter: Measurements,
+    counter: size::Measurements,
+    source: Worktree<'a>,
     renames: Renames,
 }
 
@@ -91,19 +87,20 @@ impl<'a> Inspector<'a> {
         Ok(Self {
             root,
             config,
-            counter: Measurements::open(root, true, true)?,
+            counter: size::Measurements::open(root, true, true)?,
+            source: Worktree::new(root),
             renames: Renames::load(root, config, book, None)?,
         })
     }
 
-    fn inspect(&mut self, path: &str) -> Result<Option<(Rule, Measurement)>> {
+    fn inspect<'p>(&mut self, path: &'p str) -> Result<Option<size::Inspection<'p>>> {
         if files::gitignored(self.root, path)? {
             return Ok(None);
         }
-        let Some(rule) = self.config.rule(path)? else {
+        let Some(plan) = size::plan(self.config, path)? else {
             return Ok(None);
         };
-        Ok(self.counter.measure(path, None)?.map(|count| (rule, count)))
+        self.counter.inspect(&mut self.source, plan)
     }
 
     fn approve_one(
@@ -126,10 +123,10 @@ impl<'a> Inspector<'a> {
         if !self.root.join(&path).is_file() {
             return invalid();
         }
-        let Some((rule, count)) = self.inspect(&path)? else {
+        let Some(file) = self.inspect(&path)? else {
             return invalid();
         };
-        let review = self.renames.resolve(self.root, &path, &count, &rule)?;
+        let review = self.renames.resolve(&self.source, file.evidence())?;
         let Some(finding) = review.finding(book) else {
             return invalid();
         };
@@ -137,7 +134,7 @@ impl<'a> Inspector<'a> {
             return invalid();
         }
         review.approve(book, origin, reason)?;
-        Ok(json!({"status":"ok","path":path,"ceiling":count.code}))
+        Ok(json!({"status":"ok","path":path,"ceiling":file.count.code}))
     }
 
     fn approve_review(
@@ -161,17 +158,20 @@ pub(super) fn explain(root: &Path, config: &Config, book: &Book, input: &str) ->
         "Cannot find file '{path}'."
     );
     let mut inspector = Inspector::new(root, config, book)?;
-    let Some((rule, count)) = inspector.inspect(&path)? else {
+    let Some(file) = inspector.inspect(&path)? else {
         return Ok(json!({"path":path,"status":"ignored"}));
     };
-    let review = inspector.renames.resolve(root, &path, &count, &rule)?;
+    let review = inspector
+        .renames
+        .resolve(&inspector.source, file.evidence())?;
+    let count = &file.count;
     let finding = review.finding(book);
     Ok(json!({
         "status": if finding.is_some() { "review_required" } else { "ok" },
         "reason": finding.as_ref().map(|f| f.reason), "path":path, "language":count.language,
         "lines":{"total":count.code+count.comments+count.blank,"code":count.code,
                  "comments":count.comments,"blank":count.blank},
-        "rule":rule, "approval":review.entry(book),
+        "rule":file.rule, "approval":review.entry(book),
         "excess":finding.as_ref().map_or(0, |f| f.excess),
         "review_id":finding.map(|f| f.review_id)
     }))
@@ -208,10 +208,10 @@ pub(super) fn revoke(root: &Path, config: &Config, book: &mut Book, input: &str)
     if !removed && root.join(&path).is_file() {
         let mut inspector = Inspector::new(root, config, book)?;
         if inspector.renames.sources.contains_key(&path)
-            && let Some((rule, count)) = inspector.inspect(&path)?
+            && let Some(file) = inspector.inspect(&path)?
             && let Some(from) = inspector
                 .renames
-                .resolve(root, &path, &count, &rule)?
+                .resolve(&inspector.source, file.evidence())?
                 .renamed_from
         {
             removed = book.files.remove(from).is_some();
@@ -225,21 +225,24 @@ pub(super) fn list(root: &Path, config: &Config, book: &Book, args: &ListRequest
     let max = args.max_lines.unwrap_or(u64::MAX);
     let mut rows = Vec::new();
     let mut errors = Vec::new();
-    let mut counter = Measurements::open(root, true, false)?;
+    let mut counter = size::Measurements::open(root, true, false)?;
+    let mut source = Worktree::new(root);
     for (path, item) in &book.files {
         if args.origin.as_ref().is_some_and(|o| o != &item.approved_by) {
             continue;
         }
-        let current = if config.rule(path)?.is_none() || files::gitignored(root, path)? {
-            None
-        } else {
-            match counter.measure(path, None) {
-                Ok(m) => m.map(|m| m.code),
+        let current = if let Some(plan) = size::plan(config, path)?
+            && !files::gitignored(root, path)?
+        {
+            match counter.inspect(&mut source, plan) {
+                Ok(m) => m.map(|m| m.count.code),
                 Err(e) => {
                     errors.push(json!({"path":path,"message":format!("{e:#}")}));
                     None
                 }
             }
+        } else {
+            None
         };
         if current.is_some_and(|n| !(min..=max).contains(&n)) {
             continue;

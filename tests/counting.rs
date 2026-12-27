@@ -20,6 +20,37 @@ fn run(root: &Path, args: &[&str], code: i32) -> Value {
 }
 
 #[test]
+fn explicit_rules_enable_unknown_text_without_changing_known_language_counts() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    run(root, &["init"], 0);
+    fs::create_dir(root.join("docs")).unwrap();
+    for path in ["docs/example.cs", "docs/example.unknown"] {
+        fs::write(root.join(path), "// comment\n\nclass Example {}\n").unwrap();
+    }
+    let defaults = run(root, &["check"], 0);
+    assert_eq!(defaults["summary"]["checked"], 0);
+    fs::write(
+        root.join(".sizecheck/config.toml"),
+        "[[rules]]\npattern = 'docs/**'\nmax_lines = 1\n",
+    )
+    .unwrap();
+
+    let report = run(root, &["check", "--strict"], 1);
+    assert_eq!(report["summary"]["checked"], 2);
+    assert_eq!(report["summary"]["review_required"], 1);
+    let finding = &report["findings"][0];
+    assert_eq!(finding["path"], "docs/example.unknown");
+    let text = run(root, &["explain", "docs/example.unknown"], 0);
+    assert_eq!(text["language"], "Plain text");
+    assert_eq!(text["lines"]["code"], 2);
+    assert_eq!(text["review_id"], finding["review_id"]);
+    let code = run(root, &["explain", "docs/example.cs"], 0);
+    assert_eq!(code["lines"]["code"], 1);
+    assert_eq!(code["lines"]["comments"], 1);
+}
+
+#[test]
 fn a_block_comment_before_code_does_not_remove_an_approval() {
     let project = tempfile::tempdir().unwrap();
     let root = project.path();

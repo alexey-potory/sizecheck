@@ -1,11 +1,8 @@
-use anyhow::{Context, Result, bail, ensure};
 #[cfg(windows)]
-use std::fs;
-use std::{
-    fs::Metadata,
-    io::ErrorKind,
-    path::{Component, Path},
-};
+use crate::shared::workspace::disk_spelling;
+use crate::shared::workspace::{is_link, normalized};
+use anyhow::{Context, Result, ensure};
+use std::{io::ErrorKind, path::Path};
 
 pub fn safe_path(root: &Path, input: &str) -> Result<String> {
     let path = Path::new(input);
@@ -39,28 +36,6 @@ pub fn explicit_path(root: &Path, input: &str) -> Result<String> {
     Ok(relative)
 }
 
-pub fn exists_exact(root: &Path, path: &str) -> Result<bool> {
-    let absolute = root.join(path);
-    match absolute.symlink_metadata() {
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(error).with_context(|| format!("Cannot inspect '{path}'")),
-        #[cfg(windows)]
-        Ok(metadata) if !is_link(&metadata) => Ok(disk_spelling(root, path)? == path),
-        Ok(_) => Ok(true),
-    }
-}
-
-#[cfg(windows)]
-pub(super) fn disk_spelling(root: &Path, path: &str) -> Result<String> {
-    let absolute = fs::canonicalize(root.join(path))?;
-    let base = fs::canonicalize(root)?;
-    normalized(
-        absolute
-            .strip_prefix(base)
-            .context("Selected path is outside the project")?,
-    )
-}
-
 pub(super) fn relative_to<'a>(root: &Path, path: &'a Path) -> Result<&'a Path> {
     if let Ok(relative) = path.strip_prefix(root) {
         return Ok(relative);
@@ -74,29 +49,6 @@ pub(super) fn relative_to<'a>(root: &Path, path: &'a Path) -> Result<&'a Path> {
     Ok(path.strip_prefix(root)?)
 }
 
-pub(super) fn normalized(path: &Path) -> Result<String> {
-    let mut parts = Vec::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::Normal(part) => {
-                let part = part
-                    .to_str()
-                    .with_context(|| format!("Path '{}' is not valid UTF-8", path.display()))?;
-                #[cfg(windows)]
-                ensure!(
-                    !part.contains(':') && !part.ends_with(['.', ' ']),
-                    "Path '{}' contains an unsupported Windows file name",
-                    path.display()
-                );
-                parts.push(part);
-            }
-            _ => bail!("Path '{}' must stay within the project", path.display()),
-        }
-    }
-    Ok(parts.join("/"))
-}
-
 pub(super) fn excluded(path: &str) -> bool {
     path.split('/').any(|part| {
         part == ".git"
@@ -104,15 +56,4 @@ pub(super) fn excluded(path: &str) -> bool {
             || cfg!(windows)
                 && (part.eq_ignore_ascii_case(".git") || part.eq_ignore_ascii_case(".sizecheck"))
     })
-}
-
-pub(super) fn is_link(metadata: &Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        // A junction is a reparse point even when it is not reported as a symbolic link.
-        metadata.file_attributes() & 0x400 != 0
-    }
-    #[cfg(not(windows))]
-    metadata.is_symlink()
 }

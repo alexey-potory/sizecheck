@@ -1,6 +1,7 @@
 mod git;
 mod paths;
 
+use crate::shared::workspace::{Source, Worktree, is_link, normalized};
 use anyhow::{Context, Result};
 use ignore::{
     WalkBuilder,
@@ -14,8 +15,8 @@ use std::{
 };
 
 pub use git::{git_root, working_renames};
-use paths::{excluded, is_link, normalized, relative_to};
-pub use paths::{exists_exact, explicit_path, safe_path};
+use paths::{excluded, relative_to};
+pub use paths::{explicit_path, safe_path};
 
 pub enum Scope {
     Project,
@@ -32,11 +33,11 @@ pub struct Selection {
 }
 
 impl Selection {
-    pub fn staged_bytes(&mut self, path: &str) -> Result<Vec<u8>> {
-        self.index
-            .as_mut()
-            .context("Selected scope has no Git index")?
-            .read(path)
+    pub fn into_source(self, root: &Path) -> Box<dyn Source + '_> {
+        match self.index {
+            Some(index) => Box::new(index),
+            None => Box::new(Worktree::new(root)),
+        }
     }
 
     pub fn staged_renames(&self) -> Result<Vec<git::Rename>> {

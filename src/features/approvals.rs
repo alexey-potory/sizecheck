@@ -1,7 +1,7 @@
 mod decision;
 
 use anyhow::{Context, Result, ensure};
-pub use decision::{Change, FileReview, Finding, Mode};
+pub use decision::{Change, FileReview, Finding, Mode, Outcome, Warning};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,

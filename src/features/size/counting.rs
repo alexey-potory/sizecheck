@@ -1,27 +1,8 @@
-use std::{borrow::Cow, path::Path};
+use std::borrow::Cow;
 
 use tokei::{Config, LanguageType};
 
-use super::config::extension;
-
 mod c_style;
-
-pub(super) fn detect_language(path: &str) -> Option<LanguageType> {
-    let name = Path::new(path).file_name()?.to_str()?;
-    let name = name.to_ascii_lowercase();
-    match name.as_str() {
-        "dockerfile" | "containerfile" => return LanguageType::from_name("Dockerfile"),
-        "makefile" | "gnumakefile" => return LanguageType::from_name("Makefile"),
-        "cmakelists.txt" => return LanguageType::from_name("CMake"),
-        _ => {}
-    }
-    let ext = extension(path)?;
-    LanguageType::from_file_extension(&ext)
-}
-
-pub(super) fn language_name(language: Option<LanguageType>) -> &'static str {
-    language.map_or("Plain text", LanguageType::name)
-}
 
 pub(super) fn count(language: Option<LanguageType>, bytes: &[u8]) -> Option<(u64, u64, u64)> {
     let text = decode(bytes)?;

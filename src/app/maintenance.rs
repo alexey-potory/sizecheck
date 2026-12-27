@@ -1,7 +1,7 @@
 use crate::{
     features::{
         approvals::{self, Book},
-        files, setup,
+        files, setup, size,
     },
     shared::{self, Config},
 };
@@ -70,7 +70,8 @@ pub fn doctor(root: &Path) -> Result<Value> {
                     }
                     Ok(name) => {
                         if let Some(config) = &config
-                            && (files::gitignored(root, &name)? || config.rule(&name)?.is_none())
+                            && (files::gitignored(root, &name)?
+                                || size::plan(config, &name)?.is_none())
                         {
                             issues.push(format!("Ignored file '{path}' has an exception."));
                         }
@@ -93,7 +94,7 @@ pub fn doctor(root: &Path) -> Result<Value> {
             Err(e) => issues.push(format!("Cannot inspect project: {e:#}")),
         }
     }
-    if let Err(e) = shared::cache_health(root) {
+    if let Err(e) = size::cache_health(root) {
         issues.push(format!("{e:#}"));
     }
     Ok(json!({"status":if issues.is_empty(){"ok"}else{"incomplete"},"issues":issues}))

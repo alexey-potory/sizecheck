@@ -28,41 +28,16 @@ fn ignore_then_file_then_last_glob_then_extension_then_default() {
         ("tools/check.py", 300),
     ] {
         assert_eq!(
-            config.rule(path).unwrap().unwrap().threshold,
+            config.size_rule(path, true).unwrap().unwrap().threshold,
             threshold,
             "{path}"
         );
     }
     assert!(
         config
-            .rule("src/tests/generated/parser.rs")
+            .size_rule("src/tests/generated/parser.rs", true)
             .unwrap()
             .is_none()
-    );
-}
-
-#[test]
-fn known_source_is_eligible_and_exact_rules_can_enable_documentation() {
-    let config = Config::parse(
-        r#"
-        [files]
-        "docs/example.unknown" = 24
-        ".sizecheck/config.toml" = 50
-    "#,
-    )
-    .unwrap();
-    assert!(config.rule("tests/size.rs").unwrap().is_some());
-    assert!(config.rule("README.md").unwrap().is_none());
-    assert!(config.rule("docs/sample.rs").unwrap().is_none());
-    assert!(config.rule("random.unknown").unwrap().is_none());
-    assert!(config.rule(".sizecheck/config.toml").unwrap().is_none());
-    assert_eq!(
-        config
-            .rule("docs/example.unknown")
-            .unwrap()
-            .unwrap()
-            .threshold,
-        24
     );
 }
 

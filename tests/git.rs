@@ -55,11 +55,17 @@ fn staged_check_uses_lines_prepared_for_commit() {
     write_code(root, "parser.rs", 500);
     git(root, &["add", "--", "parser.rs"]);
     write_code(root, "parser.rs", 290);
+    check(root, &["init"], 0);
+    let first = check(root, &["check", "parser.rs"], 0);
+    assert_eq!(first["summary"]["cached"], 0);
 
     let staged = check(root, &["check", "--staged", "--strict"], 1);
     assert_eq!(staged["findings"][0]["lines"], 500);
+    assert_eq!(staged["findings"][0]["previous_lines"], Value::Null);
+    assert_eq!(staged["summary"]["cached"], 0);
     let worktree = check(root, &["check", "--changed", "--strict"], 0);
     assert_eq!(worktree["summary"]["checked"], 1);
+    assert_eq!(worktree["summary"]["cached"], 1);
     assert_eq!(worktree["status"], "ok");
 }
 

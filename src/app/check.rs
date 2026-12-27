@@ -1,10 +1,11 @@
 use super::{request::CheckRequest, review::Renames};
 use crate::{
     features::{
-        approvals::{Book, Change, FileReview, Finding, Mode},
+        approvals::{Book, Change, Finding, Mode, Outcome, Warning},
         files::{self, Scope},
+        size,
     },
-    shared::{Config, Measurements},
+    shared::Config,
 };
 use anyhow::Result;
 use serde_json::{Value, json};
@@ -18,32 +19,19 @@ struct Report {
     findings: Vec<Finding>,
     changes: Vec<Change>,
     errors: Vec<Value>,
-    warnings: Vec<Value>,
+    warnings: Vec<Warning>,
 }
 
 impl Report {
-    fn record(
-        &mut self,
-        review: FileReview<'_>,
-        book: &mut Book,
-        mode: Mode,
-        warn: Option<u32>,
-    ) -> Result<()> {
+    fn record(&mut self, cached: bool, outcome: Outcome) {
         self.checked += 1;
-        self.cached += usize::from(review.count.cached);
-        let lines = review.count.code;
-        let threshold = review.rule.threshold;
-        if let Some(finding) = review.record(book, mode, &mut self.changes)? {
-            self.findings.push(finding);
-        } else if lines > threshold {
-            self.approved += 1;
-        } else if let Some(percent) = warn
-            && u128::from(lines) * 100 >= u128::from(threshold) * u128::from(percent)
-        {
-            self.warnings
-                .push(json!({"path":review.path,"lines":lines,"threshold":threshold}));
+        self.cached += usize::from(cached);
+        match outcome {
+            Outcome::WithinThreshold => (),
+            Outcome::Approved => self.approved += 1,
+            Outcome::Warning(warning) => self.warnings.push(warning),
+            Outcome::ReviewRequired(finding) => self.findings.push(finding),
         }
-        Ok(())
     }
 
     fn result(mut self, args: &CheckRequest, mode: Mode) -> Value {
@@ -98,10 +86,16 @@ pub(super) fn run(
     }
     let staged = matches!(args.scope, Scope::Staged);
     let moves = Renames::load(root, config, book, staged.then_some(&selected))?;
-    let mut counter = Measurements::open(root, mode == Mode::Preview, staged || args.no_cache)?;
-    for path in std::mem::take(&mut selected.paths) {
-        let rule = match config.rule(&path) {
-            Ok(Some(rule)) => rule,
+    let mut counter = if staged {
+        size::Measurements::uncached()
+    } else {
+        size::Measurements::open(root, mode == Mode::Preview, args.no_cache)?
+    };
+    let paths = std::mem::take(&mut selected.paths);
+    let mut source = selected.into_source(root);
+    for path in paths {
+        let plan = match size::plan(config, &path) {
+            Ok(Some(plan)) => plan,
             Ok(None) => continue,
             Err(error) => {
                 report.errors.push(
@@ -110,17 +104,12 @@ pub(super) fn run(
                 continue;
             }
         };
-        let measured = if staged {
-            selected
-                .staged_bytes(&path)
-                .and_then(|bytes| counter.measure(&path, Some(&bytes)))
-        } else {
-            counter.measure(&path, None)
-        };
-        match measured {
-            Ok(Some(count)) => {
-                let review = moves.resolve(root, &path, &count, &rule)?;
-                report.record(review, book, mode, config.warn_at_percent)?;
+        match counter.inspect(source.as_mut(), plan) {
+            Ok(Some(file)) => {
+                let review = moves.resolve(source.as_ref(), file.evidence())?;
+                let outcome =
+                    review.record(book, mode, &mut report.changes, config.warn_at_percent)?;
+                report.record(file.count.cached, outcome);
             }
             Ok(None) => (),
             Err(e) => report
@@ -131,7 +120,7 @@ pub(super) fn run(
     if matches!(args.scope, Scope::Project) && report.errors.is_empty() {
         let mut obsolete = Vec::new();
         for path in book.files.keys() {
-            if !files::exists_exact(root, path)? {
+            if !source.exists(path)? {
                 obsolete.push(path.clone())
             }
         }

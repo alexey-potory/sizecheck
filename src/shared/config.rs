@@ -4,7 +4,7 @@ use anyhow::{Context, Result, ensure};
 use globset::{GlobBuilder, GlobMatcher};
 use serde::{Deserialize, Serialize};
 
-use super::counting::detect_language;
+use super::workspace::extension;
 
 pub const DEFAULT_CONFIG: &str = r#"version = 1
 
@@ -147,7 +147,7 @@ impl Config {
             .with_context(|| format!("Invalid configuration in '{}'", path.display()))
     }
 
-    fn parse(text: &str) -> Result<Self> {
+    pub(crate) fn parse(text: &str) -> Result<Self> {
         let mut settings: Settings = toml::from_str(text)?;
         ensure!(
             settings.version == 1,
@@ -200,7 +200,7 @@ impl Config {
         })
     }
 
-    pub fn rule(&self, path: &str) -> Result<Option<Rule>> {
+    pub fn size_rule(&self, path: &str, eligible_by_default: bool) -> Result<Option<Rule>> {
         validate_relative(path)?;
         if path.split('/').any(|part| {
             part.eq_ignore_ascii_case(".git") || part.eq_ignore_ascii_case(".sizecheck")
@@ -228,7 +228,7 @@ impl Config {
         {
             return Ok(Some(Rule::new(limit, "extension", &ext)));
         }
-        if documentation(path) || detect_language(path).is_none() {
+        if !eligible_by_default {
             return Ok(None);
         }
         Ok(Some(Rule::new(
@@ -277,42 +277,6 @@ fn validate_relative(path: &str) -> Result<()> {
         "Invalid project-relative path '{path}'. Use '/' between path components."
     );
     Ok(())
-}
-
-pub(super) fn extension(path: &str) -> Option<String> {
-    Path::new(path)
-        .extension()?
-        .to_str()
-        .map(str::to_ascii_lowercase)
-}
-
-fn documentation(path: &str) -> bool {
-    if path.rsplit_once('/').is_some_and(|(directory, _)| {
-        directory.split('/').any(|part| {
-            part.eq_ignore_ascii_case("docs") || part.eq_ignore_ascii_case("documentation")
-        })
-    }) {
-        return true;
-    }
-    let cmake_file = path
-        .rsplit('/')
-        .next()
-        .is_some_and(|name| name.eq_ignore_ascii_case("CMakeLists.txt"));
-    !cmake_file
-        && matches!(
-            extension(path).as_deref(),
-            Some(
-                "md" | "markdown"
-                    | "mdx"
-                    | "rst"
-                    | "adoc"
-                    | "asciidoc"
-                    | "txt"
-                    | "tex"
-                    | "org"
-                    | "rtf"
-            )
-        )
 }
 
 #[cfg(test)]

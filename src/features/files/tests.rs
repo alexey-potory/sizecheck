@@ -98,16 +98,44 @@ fn staged_scope_reads_index_bytes_even_if_worktree_has_other_content() {
         collect(root, &Scope::Changed).unwrap().paths,
         ["src/a.rs", "src/new.rs"]
     );
-    let mut staged = collect(root, &Scope::Staged).unwrap();
+    let staged = collect(root, &Scope::Staged).unwrap();
     assert_eq!(staged.paths, ["src/a.rs"]);
-    assert_eq!(staged.staged_bytes("src/a.rs").unwrap(), b"staged\n");
-    let mut subtree = collect(&root.join("src"), &Scope::Staged).unwrap();
+    let mut source = staged.into_source(root);
+    assert_eq!(source.read("src/a.rs", None).unwrap(), b"staged\n");
+    let subtree_root = root.join("src");
+    let subtree = collect(&subtree_root, &Scope::Staged).unwrap();
     assert_eq!(subtree.paths, ["a.rs"]);
-    assert_eq!(subtree.staged_bytes("a.rs").unwrap(), b"staged\n");
+    assert_eq!(
+        subtree
+            .into_source(&subtree_root)
+            .read("a.rs", None)
+            .unwrap(),
+        b"staged\n"
+    );
     fs::write(root.join(".gitignore"), "src/a.rs\n").unwrap();
     assert_eq!(collect(root, &Scope::Staged).unwrap().paths, ["src/a.rs"]);
     git(root, &["add", "--", "src/a.rs"]);
-    assert_eq!(staged.staged_bytes("src/a.rs").unwrap(), b"staged\n");
+    assert_eq!(source.read("src/a.rs", None).unwrap(), b"staged\n");
+}
+
+#[test]
+fn staged_source_looks_up_unchanged_files_in_the_pinned_index() {
+    let root = tempdir().unwrap();
+    let root = root.path();
+    init(root);
+    fs::write(root.join("a.rs"), "tracked\n").unwrap();
+    git(root, &["add", "--", "a.rs"]);
+    git(root, &["commit", "-qm", "Add source"]);
+
+    fs::write(root.join("changed.rs"), "new\n").unwrap();
+    git(root, &["add", "--", "changed.rs"]);
+    let staged = collect(root, &Scope::Staged).unwrap();
+    assert_eq!(staged.paths, ["changed.rs"]);
+    git(root, &["rm", "--", "a.rs"]);
+    fs::write(root.join("b.rs"), "untracked\n").unwrap();
+    let source = staged.into_source(root);
+    assert!(source.exists("a.rs").unwrap());
+    assert!(!source.exists("b.rs").unwrap());
 }
 
 #[test]

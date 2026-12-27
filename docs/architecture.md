@@ -19,6 +19,13 @@ Use Rust module roots such as `src/features.rs` and `src/shared.rs` as needed. A
 
 The application calls feature APIs. Features may depend on shared modules. Shared modules never depend on features or the application. Coordinate peer features in the application layer. Keep internals private and expose the narrowest visibility needed by callers.
 
+## Size checks
+
+- `features::files` selects paths. Its selection supplies a `shared::workspace::Source` for the working tree or the pinned Git index. Use the same source for content and exact path checks. Only working tree files have metadata for the SQLite cache.
+- `features::size::plan` detects the language once and asks the configuration for a matching rule. Explicit rules can include documentation and unknown formats. Language detection stays independent of threshold selection.
+- `features::size::Measurements` reads eligible files through the source and owns counting and caching. Its inspection exposes counts for reporting and a smaller `SizeEvidence` value for review.
+- `features::approvals` evaluates the evidence and the current exception. It owns warnings, review IDs and ceiling changes. The application resolves renames, coordinates persistence and aggregates the resulting outcomes for CLI and MCP.
+
 ## File size review
 
 Review any source file with **more than 300 lines of code**, including tests, when working on it. Exclude blank and comment-only lines. This threshold triggers a review, never an automatic failure.

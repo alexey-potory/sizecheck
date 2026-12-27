@@ -1,3 +1,4 @@
+use crate::shared::workspace::Stamp;
 use std::{
     fs, io,
     path::{Path, PathBuf},
@@ -29,8 +30,7 @@ SELECT hash, size_bytes, modified_at, language, code_lines, blank_lines, comment
 FROM measurements WHERE path = ?1 AND counter_version = ?2 AND language = ?3";
 
 pub(super) struct Snapshot {
-    pub size: u64,
-    pub modified: Option<i64>,
+    pub stamp: Stamp,
     pub measurement: Measurement,
 }
 
@@ -111,8 +111,10 @@ impl Cache {
                 };
                 let code = unsigned(4)?;
                 Ok(Snapshot {
-                    size: unsigned(1)?,
-                    modified: row.get(2)?,
+                    stamp: Stamp {
+                        size: unsigned(1)?,
+                        modified: row.get(2)?,
+                    },
                     measurement: Measurement {
                         hash: row.get(0)?,
                         language: row.get(3)?,
@@ -128,13 +130,7 @@ impl Cache {
         result.with_context(|| format!("Cannot read cache '{}' for '{path}'", self.path.display()))
     }
 
-    pub fn save(
-        &self,
-        path: &str,
-        size: u64,
-        modified: Option<i64>,
-        measurement: &Measurement,
-    ) -> Result<()> {
+    pub fn save(&self, path: &str, stamp: Stamp, measurement: &Measurement) -> Result<()> {
         self.db
             .prepare_cached(
                 "
@@ -149,8 +145,8 @@ impl Cache {
             .execute(params![
                 path,
                 measurement.hash,
-                i64::try_from(size)?,
-                modified,
+                i64::try_from(stamp.size)?,
+                stamp.modified,
                 measurement.language,
                 i64::try_from(measurement.code)?,
                 i64::try_from(measurement.blank)?,

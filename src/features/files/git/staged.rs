@@ -1,4 +1,5 @@
-use anyhow::{Context, Result};
+use crate::shared::workspace::{Source, Stamp};
+use anyhow::{Context, Result, ensure};
 use ignore::gitignore::Gitignore;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -28,8 +29,12 @@ struct IndexEntry {
     conflicted: bool,
 }
 
-impl Staged {
-    pub(in crate::features::files) fn read(&mut self, path: &str) -> Result<Vec<u8>> {
+impl Source for Staged {
+    fn stamp(&self, _path: &str) -> Result<Option<Stamp>> {
+        Ok(None)
+    }
+
+    fn read(&mut self, path: &str, _expected: Option<Stamp>) -> Result<Vec<u8>> {
         let entry = self
             .entries
             .get(path)
@@ -40,6 +45,23 @@ impl Staged {
             .with_context(|| format!("Cannot read '{path}' from the Git index"))
     }
 
+    fn exists(&self, path: &str) -> Result<bool> {
+        let Some(entry) = self.entries.get(path) else {
+            ensure!(
+                self.complete,
+                "Cannot establish whether '{path}' exists in an incomplete Git index snapshot"
+            );
+            return Ok(false);
+        };
+        ensure!(
+            !entry.conflicted,
+            "Cannot inspect '{path}' until its Git conflict is resolved"
+        );
+        Ok(true)
+    }
+}
+
+impl Staged {
     pub(in crate::features::files) fn renames(&self) -> Result<Vec<Rename>> {
         let Some(head) = &self.head else {
             return Ok(Vec::new());
@@ -124,55 +146,59 @@ pub(in crate::features::files) fn staged(root: &Path) -> Result<Selection> {
         blobs: Blobs::new(root),
         complete: true,
     };
-    if !changed.is_empty() {
-        let bytes = git(root, &["ls-files", "--stage", "-z", "--", "."])?;
-        for record in records(&bytes) {
-            let (header, bytes) = split_record(record)?;
-            let Ok(path) = decode_path(bytes) else {
-                // Invalid changed paths are already included in selection errors.
-                index.complete = false;
-                continue;
-            };
-            if excluded(&path) {
-                continue;
-            }
-            let (mode, object, stage) = fields(header)?;
-            index.entries.insert(
-                path,
-                IndexEntry {
-                    object: object.to_owned(),
-                    regular: matches!(mode, "100644" | "100755"),
-                    conflicted: stage != "0",
-                },
-            );
+    // A check with no staged paths needs no full index scan.
+    if changed.is_empty() {
+        index.complete = false;
+        selection.index = Some(index);
+        return Ok(selection);
+    }
+    let bytes = git(root, &["ls-files", "--stage", "-z", "--", "."])?;
+    for record in records(&bytes) {
+        let (header, bytes) = split_record(record)?;
+        let Ok(path) = decode_path(bytes) else {
+            // Invalid changed paths are already included in selection errors.
+            index.complete = false;
+            continue;
+        };
+        if excluded(&path) {
+            continue;
         }
-        let mut ignores = IgnoreRules::default();
-        for path in changed {
-            if excluded(&path) {
-                continue;
-            }
-            let Some(entry) = index.entries.get(&path) else {
-                selection.errors.push(format!(
-                    "Cannot check '{path}' because the Git index changed. Run the check again."
-                ));
-                continue;
-            };
-            if entry.conflicted {
-                selection.errors.push(format!(
-                    "Cannot check '{path}' until its Git conflict is resolved"
-                ));
-            } else if entry.regular {
-                match ignores.matches_with(root, &path, false, |dir| {
-                    read_index_ignore(root, dir, &index.entries, &mut index.blobs)
-                }) {
-                    Ok(false) => {
-                        index.selected.insert(path);
-                    }
-                    Ok(true) => {}
-                    Err(error) => selection
-                        .errors
-                        .push(format!("Cannot check '{path}': {error:#}")),
+        let (mode, object, stage) = fields(header)?;
+        index.entries.insert(
+            path,
+            IndexEntry {
+                object: object.to_owned(),
+                regular: matches!(mode, "100644" | "100755"),
+                conflicted: stage != "0",
+            },
+        );
+    }
+    let mut ignores = IgnoreRules::default();
+    for path in changed {
+        if excluded(&path) {
+            continue;
+        }
+        let Some(entry) = index.entries.get(&path) else {
+            selection.errors.push(format!(
+                "Cannot check '{path}' because the Git index changed. Run the check again."
+            ));
+            continue;
+        };
+        if entry.conflicted {
+            selection.errors.push(format!(
+                "Cannot check '{path}' until its Git conflict is resolved"
+            ));
+        } else if entry.regular {
+            match ignores.matches_with(root, &path, false, |dir| {
+                read_index_ignore(root, dir, &index.entries, &mut index.blobs)
+            }) {
+                Ok(false) => {
+                    index.selected.insert(path);
                 }
+                Ok(true) => {}
+                Err(error) => selection
+                    .errors
+                    .push(format!("Cannot check '{path}': {error:#}")),
             }
         }
     }

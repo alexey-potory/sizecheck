@@ -5,7 +5,11 @@ use std::{
     path::Path,
 };
 
-use super::super::{IgnoreRules, exists_exact, is_link, safe_path};
+#[cfg(windows)]
+use crate::shared::workspace::disk_spelling;
+use crate::shared::workspace::{Source, Worktree};
+
+use super::super::{IgnoreRules, is_link, safe_path};
 use super::{
     batch::Blobs, changed_from, decode_path, fields, git, git_root, head, output, records,
     split_record,
@@ -62,18 +66,19 @@ pub fn working_renames(root: &Path, eligible: impl Fn(&str) -> bool) -> Result<V
     let mut ignores = IgnoreRules::default();
     let mut sources = HashMap::new();
     let mut new_paths = BTreeSet::new();
+    let worktree = Worktree::new(root);
 
     for (old, object) in tree.unique_blobs {
         if !eligible(&old)
             || safe_path(root, &old).is_err()
-            || exists_exact(root, &old)?
+            || worktree.exists(&old)?
             || ignores.matches(root, &old)?
         {
             continue;
         }
         #[cfg(windows)]
         if root.join(&old).try_exists()? {
-            new_paths.insert(super::super::paths::disk_spelling(root, &old)?);
+            new_paths.insert(disk_spelling(root, &old)?);
         }
         let bytes = blobs
             .read(&object)
