@@ -1,121 +1,60 @@
-# sizecheck
+# Sizecheck
 
-Sizecheck reviews source files that grow beyond a configurable line count. The CLI and local MCP server share the same project rules, approved sizes and SQLite cache.
+[![Build and test](https://github.com/alexey-potory/sizecheck/actions/workflows/release.yml/badge.svg?branch=master)](https://github.com/alexey-potory/sizecheck/actions/workflows/release.yml)
+[![Latest release](https://img.shields.io/github/v/release/alexey-potory/sizecheck)](https://github.com/alexey-potory/sizecheck/releases/latest)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-## Windows x64 quick start
+**Keep source files small, focused, and reviewable.** Sizecheck gives developers and AI coding agents a shared way to review file growth through a CLI and a local MCP server.
 
-Build with `cargo portable` from the sizecheck source tree, or use an existing `sizecheck.exe`. Copy the executable to a directory on your user PATH to run the commands below from any project or register the server by name. Restart clients that were running before you changed PATH. For CLI-only use you can also invoke the executable by its full path.
-
-Open PowerShell in a project directory.
-
-```powershell
-sizecheck check
-sizecheck init
-sizecheck check --strict
-sizecheck explain src/parser.rs
+```console
+$ sizecheck budget src/parser.rs
+'src/parser.rs' has 280 code lines and can gain 20 before exceeding its limit of 300.
 ```
 
-A first check without initialization uses defaults and writes nothing. The default threshold is 300 lines of code. Blank lines and comment-only lines do not count. A finding asks for review. In strict mode pending reviews return exit code 1. Incomplete checks and execution errors return 2.
+By default, Sizecheck flags files over 300 lines of code, excluding blanks and comment-only lines. If a 320-line parser belongs together, approve it with a reason. When it shrinks to 310 lines, the next check lowers its approved ceiling to 310. Growth beyond that prompts a fresh review.
 
-Run `sizecheck init --codex` to initialize and register the server for a trusted Codex project in one step. See [integration instructions](docs/integrations.md) for user-wide setup, removal, Git hooks and CI. The server communicates over stdio. Git is only needed for Git-specific operations and automatic detection of exact renames.
+## Install
 
-## Project profiles
+Download one executable from the [latest release](https://github.com/alexey-potory/sizecheck/releases/latest).
 
-The first `sizecheck init` detects Rust, Next.js or Unity at the project root and saves the selection in `.sizecheck/config.toml`. Each built-in profile keeps the 300-line threshold and excludes common generated output. An unrecognized project uses the ordinary defaults. If several profiles match, select one explicitly.
+| Platform | Download |
+| --- | --- |
+| Windows x64 | [sizecheck-windows-x64.exe](https://github.com/alexey-potory/sizecheck/releases/latest/download/sizecheck-windows-x64.exe) |
+| Linux x64 | [sizecheck-linux-x64](https://github.com/alexey-potory/sizecheck/releases/latest/download/sizecheck-linux-x64) |
+| macOS Apple silicon | [sizecheck-macos-arm64](https://github.com/alexey-potory/sizecheck/releases/latest/download/sizecheck-macos-arm64) |
 
-```powershell
-sizecheck profiles
-sizecheck init --profile rust
-sizecheck explain src/main.rs
-```
+Rename the file to `sizecheck.exe` on Windows or `sizecheck` on Linux and macOS. On Linux and macOS, run `chmod +x sizecheck`. Place it in a directory on your `PATH`, restart any open clients and run `sizecheck --version`.
 
-Use `--profile nextjs` or `--profile unity` for those projects. Use `--profile none` to disable the root profile. Running `init` again only changes the selected profile when you pass `--profile`. The selection also applies to MCP. See [profiles](docs/profiles.md) for custom rules, overrides and multiple projects in one repository.
+[SHA-256 checksums](https://github.com/alexey-potory/sizecheck/releases/latest/download/SHA256SUMS) · [Build from source](docs/usage.md#building-from-source)
 
-## Daily use
+## Quick start
 
-```powershell
-sizecheck check --changed
-sizecheck check --staged
-sizecheck check src tests --read-only
-sizecheck check --json --limit 20 --offset 0
-sizecheck check --summary-only
-sizecheck check --no-cache
+From your project root, run `sizecheck check`. In a project without Sizecheck configuration, this first check writes nothing.
+
+Run `sizecheck init` to save project rules and enable approvals and caching. It detects [Rust, Next.js and Unity](docs/profiles.md) projects and excludes common generated files.
+
+Try these commands with a path from your project.
+
+```sh
 sizecheck budget src/parser.rs
-sizecheck doctor
-```
-
-The staged scope counts Git index contents using the current project rules and exceptions. For a full CI run use `sizecheck check --strict --read-only --no-cache`.
-
-Before editing a file, run `sizecheck budget src/parser.rs` to see how many code lines you can add before it needs review. A file with 280 lines and a limit of 300 has 20 lines remaining. The command respects existing approvals and leaves the cache and approvals untouched.
-
-After a commit, checkout or reset, run `sizecheck check` to check the whole working tree. Each file last measured at a different Git HEAD gets a content hash check before its count can be reused. With the same HEAD or without Git, the fast path can miss edits that preserve both modification time and byte size. Use `--no-cache` to force a recount.
-
-To review a branch, replace `origin/main` with its base reference. To review just the last commit, use `HEAD~1`.
-
-```powershell
-sizecheck diff --base origin/main
-sizecheck diff --base HEAD~1 --target HEAD --growth --json
-sizecheck diff --base origin/main --target HEAD --exact
+sizecheck explain src/parser.rs
 sizecheck diff --staged --strict
-sizecheck diff --worktree --growth
 ```
 
-The [Git comparison](docs/interfaces.md#git-comparisons) starts at the merge base by default. Use `--exact` to compare two commits directly. Compare the next commit with `HEAD` using `--staged`, or include unstaged edits and new files using `--worktree`. Both local modes accept a different `--base`. Each side supplies its own code, rules and approvals.
+The last command checks the staged changes against `HEAD`. It exits with code 1 for new or worsened findings and 2 for an incomplete or failed comparison.
 
-Use `--strict` to fail on new or worsened findings. Use `--growth` to see which files grew even if they stayed under their limits. The MCP tools are also called `budget` and `diff`.
+After reviewing an oversized file, split it if that makes the code easier to follow. To keep it together, record your decision and commit the updated `.sizecheck/approvals.toml` alongside the code.
 
-After reviewing an oversized file, split it if that improves cohesion. Otherwise record the reason for keeping it together.
-
-```powershell
+```sh
 sizecheck approve src/parser.rs --reason "The parser implements one state machine."
-sizecheck list-approvals --origin human
-sizecheck revoke src/parser.rs
 ```
 
-For a specific prior measurement, use `sizecheck approve --review-id <ID> --reason <TEXT>` with the ID from the check. Batch input for `sizecheck approve --batch reviews.json` is an array of objects with `review_id` and `reason`.
+Adopting Sizecheck in an existing codebase? Run `sizecheck baseline` after initialization to track future growth while keeping existing oversized files marked as unreviewed.
 
-A normal check lowers the ceiling on a shrinking approved file and removes an exception when the file returns to its threshold. Commit changes to `.sizecheck/approvals.toml` with the source. A preview with `--read-only` leaves the ceiling and cache untouched.
+## Use with Codex
 
-For an existing project, `sizecheck baseline` explicitly records current oversized files as unreviewed exceptions. Replacing the baseline requires `sizecheck baseline --replace` and interactive confirmation.
+Run `sizecheck init --codex` in a trusted project to initialize Sizecheck and register its local MCP server. The CLI and MCP tools use the same rules and approvals. Try asking Codex the following.
 
-## Configuration
+> Check the file budget before editing the parser. After the change, review any new size findings and explain whether the file should be split.
 
-Edit `.sizecheck/config.toml`. This example illustrates each level of the rule hierarchy.
-
-```toml
-version = 1
-
-[defaults]
-max_lines = 300
-warn_at_percent = 90
-
-[approval]
-mode = "agent"
-
-[ignore]
-patterns = ["vendor/**", "**/*.generated.cs"]
-
-[extensions]
-cs = 350
-
-[[rules]]
-pattern = "tests/**"
-max_lines = 500
-
-[files]
-"src/constants.rs" = 800
-```
-
-Within one policy, ignore rules win, followed by exact paths, the last matching glob, extensions, and the default. Use project-relative paths with forward slashes. See [rule precedence](docs/profiles.md#rule-precedence) for profile overrides. Warnings are off unless the project or profile sets `warn_at_percent`. Set `mode = "human"` to remove approval and revocation from MCP. This does not restrict access to the CLI.
-
-Read the [review guide](docs/size-review.md), [storage guide](docs/storage.md), [interface reference](docs/interfaces.md), and [glossary](GLOSSARY.md) for details.
-
-## Building the portable executable
-
-Use Rust stable, the MSVC x64 C++ build tools and the Windows SDK on Windows. Run this command in the sizecheck source tree.
-
-```powershell
-cargo portable
-```
-
-The [Cargo alias](.cargo/config.toml) builds `target/x86_64-pc-windows-msvc/release/sizecheck.exe` with the C runtime and SQLite linked statically. It leaves the normal development profile unchanged. Once Cargo has cached the dependencies, use `cargo portable --offline` to rebuild without network access.
+[Usage and configuration](docs/usage.md) · [Codex, Git hooks and CI](docs/integrations.md) · [CLI and MCP reference](docs/interfaces.md) · [Review rules](docs/size-review.md) · [MIT license](LICENSE)

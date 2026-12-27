@@ -65,7 +65,7 @@ fn configuration_example_resolves_limits_and_returns_sorted_pages() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     invoke(root, &["init"], 0);
-    let example = include_str!("../README.md")
+    let example = include_str!("../docs/usage.md")
         .split_once("```toml")
         .unwrap()
         .1

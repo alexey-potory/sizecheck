@@ -2,6 +2,9 @@
 name = "sizecheck"
 version = "0.1.0"
 edition = "2024"
+authors = ["Alexey Potory <alexey.potory@gmail.com>"]
+license = "MIT"
+repository = "https://github.com/alexey-potory/sizecheck"
 
 [dependencies]
 anyhow = "1"
