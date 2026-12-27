@@ -1,22 +1,22 @@
-use super::{flag, review};
+use super::{request::CheckRequest, review::Renames};
 use crate::{
     features::{
-        approvals::{Book, Entry},
-        files,
+        approvals::{Book, Change, FileReview, Finding, Mode},
+        files::{self, Scope},
     },
-    shared::{Config, Measurement, Measurements, Rule},
+    shared::{Config, Measurements},
 };
-use anyhow::{Result, ensure};
+use anyhow::Result;
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, path::Path};
+use std::path::Path;
 
 #[derive(Default)]
 struct Report {
     checked: usize,
     cached: usize,
     approved: usize,
-    findings: Vec<Value>,
-    changes: Vec<Value>,
+    findings: Vec<Finding>,
+    changes: Vec<Change>,
     errors: Vec<Value>,
     warnings: Vec<Value>,
 }
@@ -24,65 +24,29 @@ struct Report {
 impl Report {
     fn record(
         &mut self,
-        path: &str,
-        count: &Measurement,
-        rule: &Rule,
+        review: FileReview<'_>,
         book: &mut Book,
-        baseline: bool,
+        mode: Mode,
         warn: Option<u32>,
     ) -> Result<()> {
         self.checked += 1;
-        self.cached += usize::from(count.cached);
-        let lines = count.code;
-        let threshold = rule.threshold;
-        if lines <= threshold {
-            if book.files.remove(path).is_some() {
-                self.changes
-                    .push(json!({"path":path,"action":"removed","reason":"within_threshold"}));
-            }
-            if let Some(percent) = warn
-                && u128::from(lines) * 100 >= u128::from(threshold) * u128::from(percent)
-            {
-                self.warnings
-                    .push(json!({"path":path,"lines":lines,"threshold":threshold}));
-            }
-            return Ok(());
-        }
-        if baseline && !book.files.contains_key(path) {
-            book.files.insert(
-                path.into(),
-                Entry::new(
-                    lines,
-                    threshold,
-                    "baseline",
-                    "Initial project size, pending review.",
-                )?,
-            );
-            self.changes
-                .push(json!({"path":path,"action":"baseline","ceiling":lines}));
-        }
-        let entry = book.files.get(path);
-        if let Some(reason) = review::reason(count, rule, entry) {
-            let ceiling = entry
-                .filter(|e| threshold >= e.threshold)
-                .map(|e| e.ceiling);
-            let excess = lines - ceiling.unwrap_or_default().max(threshold);
-            self.findings.push(json!({
-                "path":path, "lines":lines, "previous_lines":count.previous,
-                "threshold":threshold,"ceiling":ceiling,"excess":excess,"reason":reason,
-                "review_id":review::id(path,count,rule,entry)
-            }));
-        } else if let Some(item) = book.files.get_mut(path) {
+        self.cached += usize::from(review.count.cached);
+        let lines = review.count.code;
+        let threshold = review.rule.threshold;
+        if let Some(finding) = review.record(book, mode, &mut self.changes)? {
+            self.findings.push(finding);
+        } else if lines > threshold {
             self.approved += 1;
-            if lines < item.ceiling {
-                self.changes.push(json!({"path":path,"action":"lowered","previous_ceiling":item.ceiling,"ceiling":lines}));
-                item.ceiling = lines;
-            }
+        } else if let Some(percent) = warn
+            && u128::from(lines) * 100 >= u128::from(threshold) * u128::from(percent)
+        {
+            self.warnings
+                .push(json!({"path":review.path,"lines":lines,"threshold":threshold}));
         }
         Ok(())
     }
 
-    fn result(mut self, args: &Value, read_only: bool) -> Value {
+    fn result(mut self, args: &CheckRequest, mode: Mode) -> Value {
         let total = self.findings.len();
         let status = if !self.errors.is_empty() {
             "incomplete"
@@ -93,13 +57,17 @@ impl Report {
         };
         let summary = json!({"checked":self.checked,"cached":self.cached,"approved":self.approved,
             "review_required":total,"errors":self.errors.len(),"warnings":self.warnings.len(),"changes":self.changes.len()});
-        self.findings
-            .sort_by_key(|row| std::cmp::Reverse(row["excess"].as_u64()));
-        let limit = args["limit"].as_u64().unwrap_or(20) as usize;
-        let offset = args["offset"].as_u64().unwrap_or(0) as usize;
-        let page: Vec<_> = self.findings.into_iter().skip(offset).take(limit).collect();
-        let mut result = json!({"status":status,"read_only":read_only,"summary":summary});
-        if !flag(args, "summary_only") {
+        let mut result =
+            json!({"status":status,"read_only":mode == Mode::Preview,"summary":summary});
+        if !args.summary_only {
+            self.findings
+                .sort_by_key(|row| std::cmp::Reverse(row.excess));
+            let page: Vec<_> = self
+                .findings
+                .into_iter()
+                .skip(args.offset)
+                .take(args.limit)
+                .collect();
             result["findings"] = json!(page);
             result["errors"] = json!(self.errors);
             result["changes"] = json!(self.changes);
@@ -109,71 +77,29 @@ impl Report {
     }
 }
 
-fn candidates(
-    root: &Path,
-    book: &Book,
-    config: &Config,
-    staged: bool,
-) -> Result<BTreeMap<String, (String, String)>> {
-    let mut moves = BTreeMap::new();
-    if staged
-        || !book
-            .files
-            .keys()
-            .any(|name| root.join(name).try_exists().ok() == Some(false))
-    {
-        return Ok(moves);
-    }
-    for (from, to, hash) in files::renames(root)? {
-        if book.files.contains_key(&from)
-            && !book.files.contains_key(&to)
-            && config.rule(&from)? == config.rule(&to)?
-            && !files::gitignored(root, &from)?
-        {
-            moves.insert(to, (from, hash));
-        }
-    }
-    Ok(moves)
-}
-
-pub fn run(
+pub(super) fn run(
     root: &Path,
     config: &Config,
     book: &mut Book,
-    args: &Value,
-    read_only: bool,
-    baseline: bool,
+    args: &CheckRequest,
+    mode: Mode,
 ) -> Result<Value> {
-    let scope = args["scope"].as_str().unwrap_or("project");
-    let staged = scope == "staged";
-    let paths: Vec<String> = if args["paths"].is_null() {
-        vec![]
-    } else {
-        serde_json::from_value(args["paths"].clone())?
-    };
-    ensure!(
-        scope != "paths" || !paths.is_empty(),
-        "Provide paths for the paths scope."
-    );
-    ensure!(
-        scope == "paths" || paths.is_empty(),
-        "Use the paths scope to select specific files."
-    );
-    let selected = files::collect(root, scope, &paths)?;
+    let mut selected = files::collect(root, &args.scope)?;
     let mut report = Report::default();
-    for message in selected.errors {
+    for message in std::mem::take(&mut selected.errors) {
         report
             .errors
             .push(json!({"code":"selection_failed","message":message}));
     }
-    if baseline {
+    if mode == Mode::Baseline {
         book.files
             .retain(|_, entry| entry.approved_by != "baseline");
         book.baseline_created = true;
     }
-    let moves = candidates(root, book, config, staged)?;
-    let mut counter = Measurements::open(root, read_only, staged || flag(args, "no_cache"))?;
-    for path in selected.paths {
+    let staged = matches!(args.scope, Scope::Staged);
+    let moves = Renames::load(root, config, book, staged.then_some(&selected))?;
+    let mut counter = Measurements::open(root, mode == Mode::Preview, staged || args.no_cache)?;
+    for path in std::mem::take(&mut selected.paths) {
         let rule = match config.rule(&path) {
             Ok(Some(rule)) => rule,
             Ok(None) => continue,
@@ -185,23 +111,16 @@ pub fn run(
             }
         };
         let measured = if staged {
-            files::staged_bytes(root, &path).and_then(|bytes| counter.measure(&path, Some(&bytes)))
+            selected
+                .staged_bytes(&path)
+                .and_then(|bytes| counter.measure(&path, Some(&bytes)))
         } else {
             counter.measure(&path, None)
         };
         match measured {
             Ok(Some(count)) => {
-                if let Some((from, hash)) = moves.get(&path)
-                    && *hash == count.hash
-                    && !root.join(from).try_exists()?
-                    && let Some(entry) = book.files.remove(from)
-                {
-                    book.files.insert(path.clone(), entry);
-                    report
-                        .changes
-                        .push(json!({"action":"renamed","from":from,"path":path}));
-                }
-                report.record(&path, &count, &rule, book, baseline, config.warn_at_percent)?;
+                let review = moves.resolve(root, &path, &count, &rule)?;
+                report.record(review, book, mode, config.warn_at_percent)?;
             }
             Ok(None) => (),
             Err(e) => report
@@ -209,19 +128,20 @@ pub fn run(
                 .push(json!({"path":path,"code":"measurement_failed","message":format!("{e:#}")})),
         }
     }
-    if scope == "project" && report.errors.is_empty() {
+    if matches!(args.scope, Scope::Project) && report.errors.is_empty() {
         let mut obsolete = Vec::new();
         for path in book.files.keys() {
-            if !root.join(path).try_exists()? {
+            if !files::exists_exact(root, path)? {
                 obsolete.push(path.clone())
             }
         }
         for path in obsolete {
             book.files.remove(&path);
-            report
-                .changes
-                .push(json!({"path":path,"action":"removed","reason":"deleted"}));
+            report.changes.push(Change::Removed {
+                path,
+                reason: "deleted",
+            });
         }
     }
-    Ok(report.result(args, read_only))
+    Ok(report.result(args, mode))
 }

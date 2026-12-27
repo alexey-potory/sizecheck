@@ -15,9 +15,11 @@ The CLI and MCP service share one project directory. [Size review](size-review.m
 Keep the original reviewed size, current ceiling, threshold at review, reviewer type, time, and reason for each approval. Record baseline entries separately by origin. Keep the current ceiling in the tracked file so a fresh checkout inherits any reductions committed alongside the code.
 
 - If an approved file falls from 500 to 450 lines, a normal check changes the tracked ceiling to 450. Commit the reduction with the source change. A read-only check reports the proposed reduction and leaves the stored ceiling at 500.
-- Re-evaluate the applicable rule on each check. A stricter threshold requires a new review if the file exceeds it. A looser threshold alone does not require review. Remove the exception when the file fits the new threshold.
+- Re-evaluate the applicable rule on each check. A stricter threshold requires a new review if the file exceeds it. Continue lowering the ceiling while the review is pending. For example, if a file approved at 500 shrinks to 400 under a stricter rule, restoring the original rule still leaves a ceiling of 400. Retire the exception when the file fits either the current threshold or the original threshold. A looser threshold alone does not require review.
 - Use the original file in Git HEAD to verify a rename. Transfer an exception only if the original path is gone, exactly one new path matches its contents, the source is unambiguous, and the same rule applies. A copy gets no exception. If Git history is unavailable or identity is uncertain, evaluate the destination as a new file. The SQLite cache cannot establish a rename.
 - Absence from a partial check does not establish deletion. A failed read cannot establish a smaller size.
+
+Staged checks use the selected Git blob IDs for file contents, ignore rules and rename evidence. Working-tree checks recognize case-only renames on Windows and allow CRLF checkout text to match LF in HEAD when Git normalizes line endings. Review IDs still bind to the exact measured bytes. A pending rename is visible to `explain`, `approve` and `revoke` before a writable check moves the stored entry.
 
 ## Local measurements
 

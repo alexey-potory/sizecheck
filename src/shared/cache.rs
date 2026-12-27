@@ -10,7 +10,7 @@ use rusqlite::{Connection, Error, ErrorCode, OpenFlags, OptionalExtension, param
 use super::measurements::Measurement;
 
 const SCHEMA_VERSION: i64 = 1;
-const COUNTER_VERSION: i64 = 1;
+const COUNTER_VERSION: i64 = 2;
 const CACHE_PATH: &str = ".sizecheck/local/cache.sqlite";
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS measurements (

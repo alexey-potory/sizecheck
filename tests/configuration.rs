@@ -97,3 +97,26 @@ fn configuration_example_resolves_limits_and_returns_sorted_pages() {
     assert_eq!(summary["summary"]["review_required"], 3);
     assert!(summary.get("findings").is_none());
 }
+
+#[test]
+fn init_detects_a_read_only_codex_configuration_before_creating_project_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let config = root.join(".codex/config.toml");
+    fs::create_dir(root.join(".codex")).unwrap();
+    fs::write(&config, "[agents]\n").unwrap();
+    let original = fs::metadata(&config).unwrap().permissions();
+    let mut permissions = original.clone();
+    permissions.set_readonly(true);
+    fs::set_permissions(&config, permissions).unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_sizecheck"))
+        .current_dir(root)
+        .args(["init", "--codex"])
+        .output()
+        .unwrap();
+    fs::set_permissions(&config, original).unwrap();
+    assert_eq!(result.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("config.toml"));
+    assert!(!root.join(".sizecheck").exists());
+    assert_eq!(fs::read_to_string(&config).unwrap(), "[agents]\n");
+}

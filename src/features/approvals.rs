@@ -1,4 +1,7 @@
+mod decision;
+
 use anyhow::{Context, Result, ensure};
+pub use decision::{Change, FileReview, Finding, Mode};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -35,10 +38,6 @@ impl Entry {
             approved_at: OffsetDateTime::now_utc().format(&Rfc3339)?,
             reason: reason.trim().into(),
         })
-    }
-
-    pub fn covers(&self, lines: u64, threshold: u64) -> bool {
-        threshold >= self.threshold && lines <= self.ceiling
     }
 }
 

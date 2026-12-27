@@ -1,4 +1,3 @@
-use super::flag;
 use crate::{
     features::{
         approvals::{self, Book},
@@ -10,18 +9,15 @@ use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use std::{fs, path::Path};
 
-pub fn init(root: &Path, args: &Value) -> Result<Value> {
-    let codex = flag(args, "codex");
-    let confirmed = flag(args, "confirmed");
-    if codex {
-        let mut preview = setup::run(root, false, false, true, confirmed)?;
-        if preview["requires_confirmation"] == true && !confirmed {
-            preview["status"] = json!("confirmation_required");
-            preview["message"] =
-                json!("Replace the existing Codex registration during initialization?");
-            return Ok(preview);
+pub fn init(root: &Path, codex: bool, confirmed: bool) -> Result<Value> {
+    let registration = if codex {
+        match setup::prepare(root, false, setup::Action::Register { confirmed })? {
+            setup::Plan::Confirmation(preview) => return Ok(preview),
+            plan => Some(plan),
         }
-    }
+    } else {
+        None
+    };
     let _guard = approvals::lock(root)?;
     let dir = root.join(".sizecheck");
     let config = dir.join("config.toml");
@@ -48,8 +44,9 @@ pub fn init(root: &Path, args: &Value) -> Result<Value> {
         current.push_str("/local/\n");
         fs::write(ignore, current).context("Cannot exclude .sizecheck/local from Git")?;
     }
-    if codex {
-        return setup::run(root, false, false, false, confirmed);
+    if let Some(plan) = registration {
+        return plan.apply()
+            .context("Project initialized, but Codex registration failed. Fix the issue and retry 'sizecheck setup codex'");
     }
     Ok(json!({"status":"ok","root":root,"initialized":true}))
 }
@@ -83,7 +80,7 @@ pub fn doctor(root: &Path) -> Result<Value> {
         }
     }
     if let Some(config) = config {
-        match files::collect(root, "project", &[]) {
+        match files::collect(root, &files::Scope::Project) {
             Ok(selection) => {
                 issues.extend(selection.errors);
                 issues.extend(

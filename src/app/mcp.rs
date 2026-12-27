@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result};
 use rmcp::{
     ErrorData, RoleServer, ServerHandler, ServiceExt,
     model::{
@@ -10,10 +10,12 @@ use rmcp::{
     service::RequestContext,
     transport::stdio,
 };
-use serde_json::{Value, json};
+use serde_json::json;
 
-use super::{human, invoke};
+use super::{Caller, human, invoke};
+use input::ToolName;
 
+mod input;
 mod schema;
 
 pub(super) async fn serve(root: PathBuf) -> Result<()> {
@@ -59,9 +61,7 @@ impl ServerHandler for Server {
     }
 
     fn get_tool(&self, name: &str) -> Option<Tool> {
-        schema::tools(false)
-            .into_iter()
-            .find(|tool| tool.name == name)
+        ToolName::parse(name).map(schema::tool)
     }
 
     async fn call_tool(
@@ -69,43 +69,30 @@ impl ServerHandler for Server {
         request: CallToolRequestParams,
         _: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        let root = self.root.clone();
-        let tool = request.name.into_owned();
-        if self.get_tool(&tool).is_none() {
+        let Some(tool) = ToolName::parse(&request.name) else {
             return Err(ErrorData::new(
                 ErrorCode::METHOD_NOT_FOUND,
-                format!("Unknown sizecheck tool '{tool}'."),
+                format!("Unknown sizecheck tool '{}'.", request.name),
                 None,
             ));
-        }
-        let mut args = Value::Object(request.arguments.unwrap_or_default());
-        if tool == "check" {
-            if let Err(error) = validate_check(&args) {
+        };
+        let request = match tool.request(request.arguments.unwrap_or_default()) {
+            Ok(request) => request,
+            Err(error) => {
                 return Ok(CallToolResult::structured_error(json!({
                     "status": "error",
                     "code": "invalid_arguments",
-                    "message": error.to_string()
+                    "message": format!("Invalid arguments for '{}'. {error}", tool.as_str()),
                 }))
                 .into());
             }
-            if args["scope"] == "staged" {
-                args["read_only"] = json!(true);
-            }
-        }
-        let response = tokio::task::spawn_blocking(move || {
-            if matches!(tool.as_str(), "approve" | "revoke") && human(&root)? {
-                return Ok(json!({
-                    "status": "error",
-                    "code": "human_approval_required",
-                    "message": "Project policy requires approvals and revocations through the CLI."
-                }));
-            }
-            invoke(&root, &tool, args, true)
-        })
-        .await
-        .map_err(|error| {
-            ErrorData::internal_error(format!("Cannot complete tool call: {error}"), None)
-        })?;
+        };
+        let root = self.root.clone();
+        let response = tokio::task::spawn_blocking(move || invoke(&root, &request, Caller::Mcp))
+            .await
+            .map_err(|error| {
+                ErrorData::internal_error(format!("Cannot complete tool call: {error}"), None)
+            })?;
         let result = match response {
             Ok(value)
                 if !matches!(
@@ -123,54 +110,4 @@ impl ServerHandler for Server {
         };
         Ok(result.into())
     }
-}
-
-fn validate_check(args: &Value) -> Result<()> {
-    let fields = args
-        .as_object()
-        .context("Check arguments must be an object.")?;
-    for (name, value) in fields {
-        let expected = match name.as_str() {
-            "scope"
-                if matches!(
-                    value.as_str(),
-                    Some("project" | "changed" | "staged" | "paths")
-                ) =>
-            {
-                continue;
-            }
-            "scope" => "project, changed, staged or paths",
-            "paths"
-                if value.as_array().is_some_and(|paths| {
-                    paths
-                        .iter()
-                        .all(|path| path.as_str().is_some_and(|path| !path.trim().is_empty()))
-                }) =>
-            {
-                continue;
-            }
-            "paths" => "an array of nonempty file or directory paths",
-            "no_cache" | "read_only" | "summary_only" if value.is_boolean() => continue,
-            "no_cache" | "read_only" | "summary_only" => "a boolean",
-            "limit" | "offset" if value.as_u64().is_some_and(|n| usize::try_from(n).is_ok()) => {
-                continue;
-            }
-            "limit" | "offset" => "a nonnegative integer",
-            _ => bail!("Unknown check argument '{name}'."),
-        };
-        bail!("Check argument '{name}' must be {expected}.");
-    }
-
-    let has_paths = args["paths"]
-        .as_array()
-        .is_some_and(|paths| !paths.is_empty());
-    ensure!(
-        has_paths || args["scope"] != "paths",
-        "Provide paths for the paths scope."
-    );
-    ensure!(
-        !has_paths || args["scope"] == "paths",
-        "Use the paths scope to select specific files."
-    );
-    Ok(())
 }

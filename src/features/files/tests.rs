@@ -12,10 +12,12 @@ fn directory_scans_respect_only_ignores_inside_the_project() {
     fs::write(root.join("src/include.rs"), "fn main() {}\n").unwrap();
     fs::write(root.join("src/ignore.rs"), "fn main() {}\n").unwrap();
     fs::write(root.join("outside.rs"), "fn main() {}\n").unwrap();
-    let paths = collect(&root, "paths", &["src".into()]).unwrap().paths;
+    let paths = collect(&root, &Scope::Paths(vec!["src".into()]))
+        .unwrap()
+        .paths;
     assert_eq!(paths, ["src/include.rs"]);
     assert!(
-        collect(&root, "project", &[])
+        collect(&root, &Scope::Project)
             .unwrap()
             .paths
             .contains(&"outside.rs".into())
@@ -54,12 +56,11 @@ fn respects_nested_ignore_rules_when_selecting_paths() {
     fs::write(root.join("src/ignore.rs"), "fn main() {}\n").unwrap();
     let selected = collect(
         root,
-        "paths",
-        &[
+        &Scope::Paths(vec![
             "src".to_owned(),
             "src/ignore.rs".to_owned(),
             "missing.txt".to_owned(),
-        ],
+        ]),
     )
     .unwrap();
     assert_eq!(selected.paths, ["src/.gitignore", "src/keep.rs"]);
@@ -76,7 +77,10 @@ fn project_scope_keeps_hidden_source_and_excludes_internal_paths() {
     fs::create_dir(root.join(".sizecheck")).unwrap();
     fs::write(root.join(".sizecheck/config.toml"), "").unwrap();
     fs::write(root.join(".hidden.rs"), "fn main() {}\n").unwrap();
-    assert_eq!(collect(root, "project", &[]).unwrap().paths, [".hidden.rs"]);
+    assert_eq!(
+        collect(root, &Scope::Project).unwrap().paths,
+        [".hidden.rs"]
+    );
     assert!(safe_path(root, "../other.rs").is_err());
 }
 
@@ -91,21 +95,19 @@ fn staged_scope_reads_index_bytes_even_if_worktree_has_other_content() {
     fs::write(root.join("src/a.rs"), "working tree\n").unwrap();
     fs::write(root.join("src/new.rs"), "untracked\n").unwrap();
     assert_eq!(
-        collect(root, "changed", &[]).unwrap().paths,
+        collect(root, &Scope::Changed).unwrap().paths,
         ["src/a.rs", "src/new.rs"]
     );
-    assert_eq!(collect(root, "staged", &[]).unwrap().paths, ["src/a.rs"]);
-    assert_eq!(staged_bytes(root, "src/a.rs").unwrap(), b"staged\n");
-    assert_eq!(
-        collect(&root.join("src"), "staged", &[]).unwrap().paths,
-        ["a.rs"]
-    );
-    assert_eq!(
-        staged_bytes(&root.join("src"), "a.rs").unwrap(),
-        b"staged\n"
-    );
+    let mut staged = collect(root, &Scope::Staged).unwrap();
+    assert_eq!(staged.paths, ["src/a.rs"]);
+    assert_eq!(staged.staged_bytes("src/a.rs").unwrap(), b"staged\n");
+    let mut subtree = collect(&root.join("src"), &Scope::Staged).unwrap();
+    assert_eq!(subtree.paths, ["a.rs"]);
+    assert_eq!(subtree.staged_bytes("a.rs").unwrap(), b"staged\n");
     fs::write(root.join(".gitignore"), "src/a.rs\n").unwrap();
-    assert_eq!(collect(root, "staged", &[]).unwrap().paths, ["src/a.rs"]);
+    assert_eq!(collect(root, &Scope::Staged).unwrap().paths, ["src/a.rs"]);
+    git(root, &["add", "--", "src/a.rs"]);
+    assert_eq!(staged.staged_bytes("src/a.rs").unwrap(), b"staged\n");
 }
 
 #[test]
@@ -117,10 +119,10 @@ fn only_an_unambiguous_exact_rename_transfers_approval() {
     git(root, &["add", "--", "old.rs"]);
     git(root, &["commit", "-qm", "Add source"]);
     fs::copy(root.join("old.rs"), root.join("new.rs")).unwrap();
-    assert!(renames(root).unwrap().is_empty());
+    assert!(working_renames(root, |_| true).unwrap().is_empty());
     fs::remove_file(root.join("old.rs")).unwrap();
     assert_eq!(
-        renames(root).unwrap(),
+        working_renames(root, |_| true).unwrap(),
         [(
             "old.rs".to_owned(),
             "new.rs".to_owned(),
@@ -128,5 +130,5 @@ fn only_an_unambiguous_exact_rename_transfers_approval() {
         )]
     );
     fs::copy(root.join("new.rs"), root.join("second.rs")).unwrap();
-    assert!(renames(root).unwrap().is_empty());
+    assert!(working_renames(root, |_| true).unwrap().is_empty());
 }

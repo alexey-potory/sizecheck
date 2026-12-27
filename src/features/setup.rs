@@ -9,13 +9,45 @@ use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, Value};
 
 const REGISTRATION: &str = "[mcp_servers.sizecheck]\ncommand = \"sizecheck\"\nargs = [\"serve\"]";
 
-pub fn run(
-    root: &Path,
-    remove: bool,
-    global: bool,
-    dry_run: bool,
-    confirmed: bool,
-) -> Result<Json> {
+#[derive(Clone, Copy, PartialEq)]
+pub enum Action {
+    Preview,
+    Register { confirmed: bool },
+    Remove,
+}
+
+pub enum Plan {
+    Unchanged(Json),
+    Confirmation(Json),
+    Update {
+        path: PathBuf,
+        original: Option<String>,
+        rendered: String,
+        remove: bool,
+    },
+}
+
+impl Plan {
+    pub fn apply(self) -> Result<Json> {
+        match self {
+            Self::Unchanged(result) | Self::Confirmation(result) => Ok(result),
+            Self::Update {
+                path,
+                original,
+                rendered,
+                remove,
+            } => {
+                save(&path, original.as_deref(), rendered.as_bytes())?;
+                Ok(json!({
+                    "status":"ok", "path":path, "changed":true,
+                    "message": if remove { "Removed the sizecheck registration." } else { "Registered sizecheck with Codex." },
+                }))
+            }
+        }
+    }
+}
+
+pub fn prepare(root: &Path, global: bool, action: Action) -> Result<Plan> {
     let directory = if global {
         codex_home().context("Cannot locate the user configuration. Set CODEX_HOME")?
     } else {
@@ -34,7 +66,7 @@ pub fn run(
         }
         directory
     };
-    edit(&directory.join("config.toml"), remove, dry_run, confirmed)
+    edit(&directory.join("config.toml"), action)
 }
 
 fn codex_home() -> Option<PathBuf> {
@@ -49,7 +81,8 @@ fn codex_home() -> Option<PathBuf> {
     })
 }
 
-fn edit(path: &Path, remove: bool, dry_run: bool, confirmed: bool) -> Result<Json> {
+fn edit(path: &Path, action: Action) -> Result<Plan> {
+    let remove = action == Action::Remove;
     let original = read_config(path)?;
     let before = original.as_deref().unwrap_or_default();
     let mut document = before.parse::<DocumentMut>().map_err(|error| {
@@ -77,12 +110,12 @@ fn edit(path: &Path, remove: bool, dry_run: bool, confirmed: bool) -> Result<Jso
     };
 
     if (remove && current.is_none()) || (!remove && current.is_some_and(is_registration)) {
-        return Ok(json!({
+        return Ok(Plan::Unchanged(json!({
             "status": "ok",
             "path": path,
             "changed": false,
             "message": if remove { "No sizecheck registration found." } else { "Sizecheck is already configured." },
-        }));
+        })));
     }
 
     let replace = !remove && current.is_some();
@@ -98,8 +131,8 @@ fn edit(path: &Path, remove: bool, dry_run: bool, confirmed: bool) -> Result<Jso
             }
         )
     };
-    if dry_run {
-        return Ok(json!({
+    if action == Action::Preview {
+        return Ok(Plan::Unchanged(json!({
             "status": "ok",
             "path": path,
             "changed": false,
@@ -107,16 +140,19 @@ fn edit(path: &Path, remove: bool, dry_run: bool, confirmed: bool) -> Result<Jso
             "requires_confirmation": replace,
             "preview": preview,
             "message": "Preview only.",
-        }));
+        })));
     }
-    if replace && !confirmed {
-        return Ok(json!({
+    if original.is_some() {
+        ensure_writable(path)?;
+    }
+    if replace && matches!(action, Action::Register { confirmed: false }) {
+        return Ok(Plan::Confirmation(json!({
             "status": "confirmation_required",
             "path": path,
             "changed": false,
             "message": "The existing sizecheck registration differs. Confirm its replacement.",
             "preview": preview,
-        }));
+        })));
     }
 
     if remove {
@@ -133,13 +169,23 @@ fn edit(path: &Path, remove: bool, dry_run: bool, confirmed: bool) -> Result<Jso
     if before.contains("\r\n") && !before.replace("\r\n", "").contains('\n') {
         rendered = rendered.replace("\r\n", "\n").replace('\n', "\r\n");
     }
-    save(path, original.as_deref(), rendered.as_bytes())?;
-    Ok(json!({
-        "status": "ok",
-        "path": path,
-        "changed": true,
-        "message": if remove { "Removed the sizecheck registration." } else { "Registered sizecheck with Codex." },
-    }))
+    Ok(Plan::Update {
+        path: path.into(),
+        original,
+        rendered,
+        remove,
+    })
+}
+
+fn ensure_writable(path: &Path) -> Result<()> {
+    let metadata =
+        fs::metadata(path).with_context(|| format!("Cannot inspect '{}'", path.display()))?;
+    ensure!(
+        !metadata.permissions().readonly(),
+        "Cannot edit '{}'. The configuration file is read-only.",
+        path.display()
+    );
+    Ok(())
 }
 
 fn is_registration(item: &Item) -> bool {

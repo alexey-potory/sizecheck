@@ -2,16 +2,20 @@ mod check;
 pub mod cli;
 mod maintenance;
 mod mcp;
+mod request;
 mod review;
+
+use request::{CheckRequest, Request};
 
 use crate::{
     features::{
-        approvals::{self, Book},
-        files, setup,
+        approvals::{self, Book, Mode},
+        files::{self, Scope},
+        setup,
     },
     shared::Config,
 };
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
@@ -55,69 +59,120 @@ pub fn human(root: &Path) -> Result<bool> {
     Ok(Config::load(root)?.human)
 }
 
-fn flag(args: &Value, key: &str) -> bool {
-    args[key].as_bool().unwrap_or(false)
+#[derive(Clone, Copy, PartialEq)]
+enum Caller {
+    Cli,
+    Mcp,
 }
 
-fn required<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
-    args[key]
-        .as_str()
-        .filter(|s| !s.trim().is_empty())
-        .with_context(|| format!("Provide a nonempty '{key}'."))
+fn invoke(root: &Path, request: &Request, caller: Caller) -> Result<Value> {
+    use Request::*;
+    if !matches!(request, Setup { .. } | Unsetup { .. }) {
+        check_storage(root)?;
+    }
+    match request {
+        Setup {
+            global,
+            dry_run,
+            confirmed,
+        } => {
+            let action = if *dry_run {
+                setup::Action::Preview
+            } else {
+                setup::Action::Register {
+                    confirmed: *confirmed,
+                }
+            };
+            setup::prepare(root, *global, action)?.apply()
+        }
+        Unsetup { global } => setup::prepare(root, *global, setup::Action::Remove)?.apply(),
+        Init { codex, confirmed } => maintenance::init(root, *codex, *confirmed),
+        Doctor => maintenance::doctor(root),
+        Check(args) => {
+            let mode = if args.read_only
+                || matches!(args.scope, Scope::Staged)
+                || !root.join(".sizecheck/config.toml").try_exists()?
+            {
+                Mode::Preview
+            } else {
+                Mode::Update
+            };
+            with_book(root, Access::Check(mode), |config, book| {
+                check::run(root, config, book, args, mode)
+            })
+        }
+        Baseline { replace, confirmed } => {
+            if *replace && !confirmed {
+                return Ok(
+                    json!({"status":"confirmation_required","message":"Replace all baseline entries with current sizes? Existing reviewed approvals will be preserved."}),
+                );
+            }
+            with_book(root, Access::Check(Mode::Baseline), |config, book| {
+                ensure!(
+                    !book.baseline_created || *replace,
+                    "Baseline already created. Use 'sizecheck baseline --replace' to request replacement."
+                );
+                let args = CheckRequest {
+                    no_cache: true,
+                    ..CheckRequest::default()
+                };
+                check::run(root, config, book, &args, Mode::Baseline)
+            })
+        }
+        Explain { path } => with_book(root, Access::Inspect, |config, book| {
+            review::explain(root, config, book, path)
+        }),
+        ListApprovals(args) => with_book(root, Access::Inspect, |config, book| {
+            review::list(root, config, book, args)
+        }),
+        Approve(args) => with_book(root, Access::Manage(caller), |config, book| {
+            let origin = match caller {
+                Caller::Cli => "human",
+                Caller::Mcp => "agent",
+            };
+            review::approve(root, config, book, args, origin)
+        }),
+        Revoke { path } => with_book(root, Access::Manage(caller), |config, book| {
+            review::revoke(root, config, book, path)
+        }),
+    }
 }
 
-pub fn invoke(root: &Path, tool: &str, args: Value, mcp: bool) -> Result<Value> {
-    ensure!(
-        !mcp || matches!(
-            tool,
-            "check" | "explain" | "approve" | "revoke" | "list_approvals" | "doctor"
-        ),
-        "Unknown MCP tool '{tool}'."
-    );
-    if matches!(tool, "setup" | "unsetup") {
+#[derive(Clone, Copy, PartialEq)]
+enum Access {
+    Inspect,
+    Check(Mode),
+    Manage(Caller),
+}
+
+fn with_book(
+    root: &Path,
+    access: Access,
+    operation: impl FnOnce(&Config, &mut Book) -> Result<Value>,
+) -> Result<Value> {
+    let writable = !matches!(access, Access::Inspect | Access::Check(Mode::Preview));
+    let agent = access == Access::Manage(Caller::Mcp);
+    let denied = || {
+        json!({
+            "status":"error","code":"human_approval_required",
+            "message":"Project policy requires approvals and revocations through the CLI."
+        })
+    };
+    // Avoid creating local state for a rejected call. Reload under the lock before writing.
+    if agent && Config::load(root)?.human {
+        return Ok(denied());
+    }
+    if writable {
         ensure!(
-            required(&args, "client")? == "codex",
-            "Only Codex setup is supported."
-        );
-        return setup::run(
-            root,
-            tool == "unsetup",
-            flag(&args, "global"),
-            flag(&args, "dry_run"),
-            flag(&args, "confirmed"),
-        );
-    }
-    check_storage(root)?;
-    if tool == "init" {
-        return maintenance::init(root, &args);
-    }
-    if tool == "doctor" {
-        return maintenance::doctor(root);
-    }
-    let initialized = root.join(".sizecheck/config.toml").try_exists()?;
-    let read_only = !initialized
-        || flag(&args, "read_only")
-        || args["scope"] == "staged"
-        || matches!(tool, "explain" | "list_approvals");
-    if matches!(tool, "approve" | "revoke" | "baseline") {
-        ensure!(
-            !read_only,
+            root.join(".sizecheck/config.toml").try_exists()?,
             "Run 'sizecheck init' before saving decisions in this project."
         );
     }
-    let _guard = if read_only {
-        None
-    } else {
-        Some(approvals::lock(root)?)
-    };
-    let before_files = if read_only {
-        None
-    } else {
-        Some(project_files(root)?)
-    };
+    let _guard = writable.then(|| approvals::lock(root)).transpose()?;
+    let before_files = writable.then(|| project_files(root)).transpose()?;
     let config = Config::load(root)?;
-    if mcp && config.human && matches!(tool, "approve" | "revoke") {
-        bail!("Project requires human review. Use the CLI to manage approvals.")
+    if agent && config.human {
+        return Ok(denied());
     }
     let mut book = Book::load(root)?;
     for path in book.files.keys() {
@@ -126,44 +181,20 @@ pub fn invoke(root: &Path, tool: &str, args: Value, mcp: bool) -> Result<Value> 
             "Invalid path '{path}' in approvals.toml."
         );
     }
-    let before = book.clone();
-    let result = match tool {
-        "check" => check::run(root, &config, &mut book, &args, read_only, false)?,
-        "baseline" => {
-            if flag(&args, "replace") && !flag(&args, "confirmed") {
-                return Ok(
-                    json!({"status":"confirmation_required","message":"Replace all baseline entries with current sizes? Existing reviewed approvals will be preserved."}),
-                );
-            }
-            ensure!(
-                !book.baseline_created || flag(&args, "replace"),
-                "Baseline already created. Use 'sizecheck baseline --replace' to request replacement."
-            );
-            check::run(
-                root,
-                &config,
-                &mut book,
-                &json!({"no_cache":true}),
-                false,
-                true,
-            )?
-        }
-        "explain" => review::explain(root, &config, &book, required(&args, "path")?)?,
-        "approve" => review::approve(root, &config, &mut book, &args, mcp)?,
-        "revoke" => {
-            let path = files::explicit_path(root, required(&args, "path")?)?;
-            let removed = book.files.remove(&path).is_some();
-            json!({"status":"ok","path":path,"revoked":removed})
-        }
-        "list_approvals" => review::list(root, &config, &book, &args)?,
-        _ => bail!("Unknown operation '{tool}'."),
-    };
-    if !read_only && book != before && !(tool == "baseline" && result["status"] == "incomplete") {
+    let before = writable.then(|| book.clone());
+    let mut result = operation(&config, &mut book)?;
+    let failed_baseline =
+        access == Access::Check(Mode::Baseline) && result["status"] == "incomplete";
+    let save = !failed_baseline && before.as_ref().is_some_and(|original| original != &book);
+    if save {
         ensure!(
             Some(project_files(root)?) == before_files,
             "The project policy or approvals changed during the operation. Check the current branch and retry."
         );
         book.save(root)?;
+    }
+    if matches!(access, Access::Check(_)) {
+        result["changes_saved"] = json!(save);
     }
     Ok(result)
 }

@@ -35,7 +35,7 @@ impl Measurements {
     pub fn open(root: &Path, read_only: bool, no_cache: bool) -> Result<Self> {
         let cache = match Cache::open(root, read_only) {
             Ok(cache) => cache,
-            Err(_) if read_only && no_cache => None,
+            Err(_) if no_cache => None,
             Err(error) => return Err(error),
         };
         Ok(Self {
@@ -69,7 +69,10 @@ impl Measurements {
         let previous = match &self.cache {
             Some(cache) => match cache.lookup(path, name) {
                 Ok(previous) => previous,
-                Err(_) if self.read_only && self.no_cache => None,
+                Err(_) if self.no_cache => {
+                    self.cache = None;
+                    None
+                }
                 Err(error) => return Err(error),
             },
             None => None,
@@ -240,7 +243,7 @@ mod tests {
     }
 
     #[test]
-    fn read_only_recount_ignores_an_incompatible_cache() {
+    fn forced_recount_ignores_an_incompatible_cache_without_replacing_it() {
         let root = tempfile::tempdir().unwrap();
         let directory = root.path().join(".sizecheck/local");
         fs::create_dir_all(&directory).unwrap();
@@ -249,10 +252,14 @@ mod tests {
         db.pragma_update(None, "user_version", 100).unwrap();
         drop(db);
         fs::write(root.path().join("main.rs"), "fn main() {}\n").unwrap();
-        let mut measurements = Measurements::open(root.path(), true, true).unwrap();
-        let result = measurements.measure("main.rs", None).unwrap().unwrap();
-        assert_eq!(result.code, 1);
-        assert_eq!(result.previous, None);
-        assert!(cache_health(root.path()).is_err());
+        let before = fs::read(&path).unwrap();
+        for read_only in [true, false] {
+            let mut measurements = Measurements::open(root.path(), read_only, true).unwrap();
+            let result = measurements.measure("main.rs", None).unwrap().unwrap();
+            assert_eq!(result.code, 1);
+            assert_eq!(result.previous, None);
+            assert_eq!(fs::read(&path).unwrap(), before);
+            assert!(cache_health(root.path()).is_err());
+        }
     }
 }

@@ -1,42 +1,69 @@
 mod git;
+mod paths;
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result};
 use ignore::{
     WalkBuilder,
     gitignore::{Gitignore, GitignoreBuilder},
 };
 use std::{
-    collections::{BTreeSet, HashMap},
-    fs::{self, Metadata},
+    collections::HashMap,
+    fs,
     io::ErrorKind,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
 };
 
-pub use git::{git_root, renames, staged_bytes};
+pub use git::{git_root, working_renames};
+use paths::{excluded, is_link, normalized, relative_to};
+pub use paths::{exists_exact, explicit_path, safe_path};
+
+pub enum Scope {
+    Project,
+    Paths(Vec<String>),
+    Changed,
+    Staged,
+}
 
 #[derive(Default)]
 pub struct Selection {
     pub paths: Vec<String>,
     pub errors: Vec<String>,
+    index: Option<git::Staged>,
 }
 
-pub fn collect(root: &Path, scope: &str, paths: &[String]) -> Result<Selection> {
+impl Selection {
+    pub fn staged_bytes(&mut self, path: &str) -> Result<Vec<u8>> {
+        self.index
+            .as_mut()
+            .context("Selected scope has no Git index")?
+            .read(path)
+    }
+
+    pub fn staged_renames(&self) -> Result<Vec<git::Rename>> {
+        self.index
+            .as_ref()
+            .context("Selected scope has no Git index")?
+            .renames()
+    }
+}
+
+pub fn collect(root: &Path, scope: &Scope) -> Result<Selection> {
     let mut selection = Selection::default();
     let mut ignores = IgnoreRules::default();
     match scope {
-        "project" => walk(root, root, &mut selection),
-        "paths" => {
+        Scope::Project => walk(root, root, &mut selection),
+        Scope::Paths(paths) => {
             for input in paths {
                 if let Err(error) = collect_path(root, input, &mut ignores, &mut selection) {
                     selection.errors.push(format!("{error:#}"));
                 }
             }
         }
-        "staged" => selection = git::staged(root)?,
-        "changed" => {
+        Scope::Staged => selection = git::staged(root)?,
+        Scope::Changed => {
             let candidates = git::changed(root)?;
             selection.errors = candidates.errors;
-            for path in candidates.paths {
+            for mut path in candidates.paths {
                 let absolute = root.join(&path);
                 match absolute.symlink_metadata() {
                     Ok(metadata) if metadata.is_file() && !is_link(&metadata) => {}
@@ -49,10 +76,13 @@ pub fn collect(root: &Path, scope: &str, paths: &[String]) -> Result<Selection> 
                         continue;
                     }
                 }
-                if let Err(error) = safe_path(root, &path) {
-                    selection.errors.push(format!("{error:#}"));
-                    continue;
-                }
+                path = match explicit_path(root, &path) {
+                    Ok(path) => path,
+                    Err(error) => {
+                        selection.errors.push(format!("{error:#}"));
+                        continue;
+                    }
+                };
                 match ignores.matches(root, &path) {
                     Ok(false) => selection.paths.push(path),
                     Ok(true) => {}
@@ -60,106 +90,10 @@ pub fn collect(root: &Path, scope: &str, paths: &[String]) -> Result<Selection> 
                 }
             }
         }
-        _ => bail!("Unknown check scope '{scope}'."),
     }
     selection.paths.sort_unstable();
     selection.paths.dedup();
     Ok(selection)
-}
-
-pub fn safe_path(root: &Path, input: &str) -> Result<String> {
-    let path = Path::new(input);
-    let relative = if path.is_absolute() {
-        relative_to(root, path).with_context(|| format!("Path '{input}' is outside the project"))?
-    } else {
-        path
-    };
-    let relative = normalized(relative)?;
-    let mut current = root.to_path_buf();
-    for part in Path::new(&relative).components() {
-        current.push(part);
-        match current.symlink_metadata() {
-            Ok(metadata) => ensure!(
-                !is_link(&metadata),
-                "Path '{input}' contains a symbolic link or reparse point"
-            ),
-            Err(error) if error.kind() == ErrorKind::NotFound => break,
-            Err(error) => return Err(error).with_context(|| format!("Cannot inspect '{input}'")),
-        }
-    }
-    Ok(relative)
-}
-
-pub fn explicit_path(root: &Path, input: &str) -> Result<String> {
-    let relative = safe_path(root, input)?;
-    #[cfg(windows)]
-    if root.join(&relative).try_exists()? {
-        // Use the spelling stored on disk for both rule lookup and approval keys.
-        let absolute = fs::canonicalize(root.join(&relative))?;
-        let base = fs::canonicalize(root)?;
-        return normalized(
-            absolute
-                .strip_prefix(base)
-                .context("Selected path is outside the project")?,
-        );
-    }
-    Ok(relative)
-}
-
-fn relative_to<'a>(root: &Path, path: &'a Path) -> Result<&'a Path> {
-    if let Ok(relative) = path.strip_prefix(root) {
-        return Ok(relative);
-    }
-    #[cfg(windows)]
-    if let Some(root) = root.to_str().and_then(|path| path.strip_prefix(r"\\?\"))
-        && let Ok(relative) = path.strip_prefix(Path::new(root))
-    {
-        return Ok(relative);
-    }
-    Ok(path.strip_prefix(root)?)
-}
-
-fn normalized(path: &Path) -> Result<String> {
-    let mut parts = Vec::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::Normal(part) => {
-                let part = part
-                    .to_str()
-                    .with_context(|| format!("Path '{}' is not valid UTF-8", path.display()))?;
-                #[cfg(windows)]
-                ensure!(
-                    !part.contains(':') && !part.ends_with(['.', ' ']),
-                    "Path '{}' contains an unsupported Windows file name",
-                    path.display()
-                );
-                parts.push(part);
-            }
-            _ => bail!("Path '{}' must stay within the project", path.display()),
-        }
-    }
-    Ok(parts.join("/"))
-}
-
-fn excluded(path: &str) -> bool {
-    path.split('/').any(|part| {
-        part == ".git"
-            || part == ".sizecheck"
-            || cfg!(windows)
-                && (part.eq_ignore_ascii_case(".git") || part.eq_ignore_ascii_case(".sizecheck"))
-    })
-}
-
-fn is_link(metadata: &Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        // A junction is a reparse point even when it is not reported as a symbolic link.
-        metadata.file_attributes() & 0x400 != 0
-    }
-    #[cfg(not(windows))]
-    metadata.is_symlink()
 }
 
 pub fn gitignored(root: &Path, path: &str) -> Result<bool> {
@@ -180,7 +114,7 @@ impl IgnoreRules {
         root: &Path,
         path: &str,
         is_directory: bool,
-        load: impl Fn(&Path) -> Result<Option<Gitignore>>,
+        mut load: impl FnMut(&Path) -> Result<Option<Gitignore>>,
     ) -> Result<bool> {
         if excluded(path) {
             return Ok(true);
@@ -223,11 +157,27 @@ fn read_gitignore(directory: &Path) -> Result<Option<Gitignore>> {
             return Err(error).with_context(|| format!("Cannot inspect '{}'", path.display()));
         }
     }
+    let text =
+        fs::read_to_string(&path).with_context(|| format!("Cannot read '{}'", path.display()))?;
+    parse_gitignore(directory, &path, &text).map(Some)
+}
+
+fn parse_gitignore(directory: &Path, path: &Path, text: &str) -> Result<Gitignore> {
     let mut builder = GitignoreBuilder::new(directory);
-    if let Some(error) = builder.add(&path) {
-        return Err(error).with_context(|| format!("Cannot read '{}'", path.display()));
+    for (number, line) in text.trim_start_matches('\u{feff}').lines().enumerate() {
+        builder
+            .add_line(Some(path.to_owned()), line)
+            .with_context(|| {
+                format!(
+                    "Invalid pattern in '{}' on line {}",
+                    path.display(),
+                    number + 1
+                )
+            })?;
     }
-    Ok(Some(builder.build()?))
+    builder
+        .build()
+        .with_context(|| format!("Cannot compile '{}'", path.display()))
 }
 
 fn collect_path(
@@ -298,10 +248,6 @@ fn walk(root: &Path, start: &Path, selection: &mut Selection) {
             }
         }
     }
-}
-
-fn unique(paths: Vec<String>) -> BTreeSet<String> {
-    paths.into_iter().collect()
 }
 
 #[cfg(test)]

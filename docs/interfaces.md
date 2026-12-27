@@ -26,6 +26,8 @@ Return a structured result with an overall status, counts, findings, and any err
 
 By default, return the first 20 findings in descending order of lines above the applicable threshold or ceiling. Include the total across all pages. Support pagination and summary-only output. Each pending review identifies the file, current size, previous measurement when known, threshold, applicable ceiling, reason, and `review_id`.
 
+The `limit` in a finding is the line count used to calculate its excess. The top-level `changes_saved` flag reports whether the operation saved any changes to the tracked exceptions. A preview never saves changes. An incomplete check can save verified reductions, while an incomplete baseline leaves all tracked decisions unchanged.
+
 The optional `warn_at_percent` setting under `[defaults]` enables early warnings. It is off by default. A warning alone does not require approval or fail a strict check.
 
 | CLI result | Default exit status | With `--strict` |
@@ -39,3 +41,5 @@ The optional `warn_at_percent` setting under `[defaults]` enables early warnings
 Each request includes a `review_id` and a reason. Bind the identifier to the path, file content, applicable rule, and current exception. Revalidate them before saving. If any changed, return `stale_review` and ask the caller to check again. A same-size edit invalidates a pending request even though it remains covered by an existing approval at that size.
 
 Set the ceiling from the reviewed measurement. Callers cannot select a higher number. For a batch, require a reason per file, save valid approvals independently, and report each outcome. One stale item does not discard successful approvals for other files.
+
+MCP rejects malformed arguments before starting an operation. Submit either a single `review_id` and `reason` or a nonempty `reviews` array of objects. Unknown fields, incorrect types and mixed request forms fail the entire request. A well-formed batch still processes each review independently.

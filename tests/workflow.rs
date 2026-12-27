@@ -196,3 +196,89 @@ fn concurrent_approval_updates_do_not_lose_each_other() {
         4
     );
 }
+
+#[test]
+fn tightening_a_rule_does_not_suspend_ceiling_reductions() {
+    for size in [400, 280] {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        run(root, &["init"], 0);
+        write(root, "a.rs", 500);
+        run(root, &["approve", "a.rs", "--reason", "Reviewed"], 0);
+        let config = root.join(".sizecheck/config.toml");
+        fs::write(&config, "[defaults]\nmax_lines=250\n").unwrap();
+        write(root, "a.rs", size);
+        let preview = run(root, &["check", "--strict", "--read-only"], 1);
+        let explain = run(root, &["explain", "a.rs"], 0);
+        assert_eq!(preview["findings"][0]["review_id"], explain["review_id"]);
+        assert_eq!(preview["findings"][0]["excess"], size - 250);
+        let saved = run(root, &["check", "--strict"], 1);
+        assert_eq!(saved["summary"]["changes"], 1);
+        let current = run(root, &["explain", "a.rs"], 0);
+        assert_eq!(saved["findings"][0]["review_id"], current["review_id"]);
+        fs::write(&config, "[defaults]\nmax_lines=300\n").unwrap();
+        write(root, "a.rs", 490);
+        let next = run(root, &["check", "--strict"], 1);
+        assert_eq!(next["findings"][0]["excess"], 490 - size.max(300));
+    }
+}
+
+#[test]
+fn replacing_a_reviewed_file_with_a_directory_invalidates_the_request() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    run(root, &["init"], 0);
+    write(root, "a.rs", 330);
+    let explanation = run(root, &["explain", "a.rs"], 0);
+    let token = explanation["review_id"].as_str().unwrap();
+    fs::remove_file(root.join("a.rs")).unwrap();
+    fs::create_dir(root.join("a.rs")).unwrap();
+    let result = run(
+        root,
+        &["approve", "--review-id", token, "--reason", "Reviewed"],
+        2,
+    );
+    assert_eq!(result["status"], "stale_review");
+}
+
+#[test]
+fn incomplete_baseline_can_be_retried_without_losing_existing_approvals() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    run(root, &["init"], 0);
+    write(root, "approved.rs", 350);
+    run(root, &["approve", "approved.rs", "--reason", "Reviewed"], 0);
+    let book = root.join(".sizecheck/approvals.toml");
+    let before = fs::read(&book).unwrap();
+    write(root, "new.rs", 500);
+    fs::write(root.join("legacy.rs"), [0xff]).unwrap();
+    let failed = run(root, &["baseline"], 2);
+    assert_eq!(failed["status"], "incomplete");
+    assert_eq!(failed["changes_saved"], false);
+    assert_eq!(fs::read(&book).unwrap(), before);
+    write(root, "legacy.rs", 3);
+    let retry = run(root, &["baseline"], 0);
+    assert_eq!(retry["changes_saved"], true);
+    let list = run(root, &["list-approvals"], 0);
+    assert_eq!(list["approvals"][0]["origin"], "human");
+    assert_eq!(list["approvals"][1]["origin"], "baseline");
+}
+
+#[test]
+fn an_incomplete_check_saves_only_verified_reductions() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    run(root, &["init"], 0);
+    write(root, "a.rs", 450);
+    write(root, "b.rs", 500);
+    run(root, &["baseline"], 0);
+    write(root, "a.rs", 400);
+    fs::write(root.join("b.rs"), [0xff]).unwrap();
+    let result = run(root, &["check"], 2);
+    assert_eq!(result["changes_saved"], true);
+    write(root, "a.rs", 420);
+    write(root, "b.rs", 500);
+    let next = run(root, &["check", "--strict"], 1);
+    assert_eq!(next["summary"]["approved"], 1);
+    assert_eq!(next["findings"][0]["ceiling"], 400);
+}

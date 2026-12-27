@@ -2,71 +2,101 @@ use anyhow::{Context, Result};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     fs,
-    io::ErrorKind,
     path::Path,
 };
 
-use super::super::{IgnoreRules, excluded, is_link, safe_path, unique};
-use super::{changed, decode_path, fields, git, git_root, has_head, records, split_record};
+use super::super::{IgnoreRules, exists_exact, is_link, safe_path};
+use super::{
+    batch::Blobs, changed_from, decode_path, fields, git, git_root, head, output, records,
+    split_record,
+};
 
-pub fn renames(root: &Path) -> Result<Vec<(String, String, String)>> {
-    if git_root(root).is_none() || !has_head(root)? {
+pub type Rename = (String, String, String);
+
+pub(super) struct HeadTree {
+    pub(super) paths: BTreeSet<String>,
+    pub(super) unique_blobs: Vec<(String, String)>,
+}
+
+impl HeadTree {
+    pub(super) fn load(root: &Path, head: &str) -> Result<Self> {
+        let tree = git(root, &["ls-tree", "-r", "-z", head, "--", "."])?;
+        let mut paths = BTreeSet::new();
+        let mut counts = HashMap::<&str, usize>::new();
+        let mut blobs = Vec::new();
+        for record in records(&tree) {
+            let (header, bytes) = split_record(record)?;
+            let (mode, kind, object) = fields(header)?;
+            let regular = kind == "blob" && matches!(mode, "100644" | "100755");
+            if regular {
+                *counts.entry(object).or_default() += 1;
+            }
+            if let Ok(path) = decode_path(bytes) {
+                paths.insert(path.clone());
+                if regular {
+                    blobs.push((path, object));
+                }
+            }
+        }
+        let unique_blobs = blobs
+            .into_iter()
+            .filter(|(_, object)| counts[object] == 1)
+            .map(|(path, object)| (path, object.to_owned()))
+            .collect();
+        Ok(Self {
+            paths,
+            unique_blobs,
+        })
+    }
+}
+
+pub fn working_renames(root: &Path, eligible: impl Fn(&str) -> bool) -> Result<Vec<Rename>> {
+    if git_root(root).is_none() {
         return Ok(Vec::new());
     }
-    let tree = git(root, &["ls-tree", "-r", "-z", "HEAD", "--", "."])?;
-    let mut head_paths = BTreeSet::new();
-    let mut source_counts = HashMap::<&str, usize>::new();
-    let mut deleted = BTreeMap::new();
-
-    for record in records(&tree) {
-        let (header, bytes) = split_record(record)?;
-        let (mode, kind, object) = fields(header)?;
-        if kind != "blob" || !matches!(mode, "100644" | "100755") {
-            continue;
-        }
-        *source_counts.entry(object).or_default() += 1;
-        let Ok(path) = decode_path(bytes) else {
-            continue;
-        };
-        if !excluded(&path)
-            && let Err(error) = root.join(&path).symlink_metadata()
-            && error.kind() == ErrorKind::NotFound
-            && safe_path(root, &path).is_ok()
-        {
-            deleted.insert(path.clone(), object);
-        }
-        head_paths.insert(path);
-    }
-    if deleted.is_empty() {
+    let Some(head) = head(root)? else {
         return Ok(Vec::new());
-    }
-
+    };
+    let tree = HeadTree::load(root, &head)?;
+    let mut blobs = Blobs::new(root);
+    let mut ignores = IgnoreRules::default();
     let mut sources = HashMap::new();
-    for (path, object) in deleted {
-        if source_counts[object] == 1 {
-            let bytes = git(root, &["cat-file", "blob", object])
-                .with_context(|| format!("Cannot read '{path}' from Git HEAD"))?;
-            sources.insert(blake3::hash(&bytes), path);
+    let mut new_paths = BTreeSet::new();
+
+    for (old, object) in tree.unique_blobs {
+        if !eligible(&old)
+            || safe_path(root, &old).is_err()
+            || exists_exact(root, &old)?
+            || ignores.matches(root, &old)?
+        {
+            continue;
         }
+        #[cfg(windows)]
+        if root.join(&old).try_exists()? {
+            new_paths.insert(super::super::paths::disk_spelling(root, &old)?);
+        }
+        let bytes = blobs
+            .read(&object)
+            .with_context(|| format!("Cannot read '{old}' from Git HEAD"))?;
+        sources.insert(blake3::hash(&bytes), old);
     }
     if sources.is_empty() {
         return Ok(Vec::new());
     }
-
-    let mut matches = BTreeMap::<String, Vec<(String, String)>>::new();
-    let mut ignores = IgnoreRules::default();
-    let candidates = changed(root)?;
-    if !candidates.errors.is_empty() {
+    let changed = changed_from(root, Some(&head))?;
+    if !changed.errors.is_empty() {
         return Ok(Vec::new());
     }
-    for new_path in unique(candidates.paths) {
-        if head_paths.contains(&new_path)
-            || safe_path(root, &new_path).is_err()
-            || ignores.matches(root, &new_path)?
-        {
+    new_paths.extend(changed.paths);
+    let mut matches = BTreeMap::<String, Vec<(String, String)>>::new();
+    for new_path in new_paths {
+        let Ok(new) = super::super::explicit_path(root, &new_path) else {
+            continue;
+        };
+        if tree.paths.contains(&new) || ignores.matches(root, &new)? {
             continue;
         }
-        let absolute = root.join(&new_path);
+        let absolute = root.join(&new);
         if !absolute
             .symlink_metadata()
             .is_ok_and(|metadata| metadata.is_file() && !is_link(&metadata))
@@ -74,27 +104,61 @@ pub fn renames(root: &Path) -> Result<Vec<(String, String, String)>> {
             continue;
         }
         let Ok(bytes) = fs::read(&absolute) else {
-            // An unreadable new file could be another match. Keep all exceptions in place.
+            // An unreadable new file could make the match ambiguous.
             return Ok(Vec::new());
         };
         let hash = blake3::hash(&bytes);
-        if let Some(old_path) = sources.get(&hash) {
-            matches
-                .entry(old_path.clone())
-                .or_default()
-                .push((new_path, hash.to_hex().to_string()));
+        let mut source = sources.get(&hash);
+        if source.is_none() && bytes.windows(2).any(|pair| pair == b"\r\n") {
+            let mut lf = blake3::Hasher::new();
+            for line in bytes.split_inclusive(|&byte| byte == b'\n') {
+                if let Some(content) = line.strip_suffix(b"\r\n") {
+                    lf.update(content);
+                    lf.update(b"\n");
+                } else {
+                    lf.update(line);
+                }
+            }
+            if let Some(old) = sources.get(&lf.finalize())
+                && git_normalizes_crlf(root, &new)?
+            {
+                source = Some(old);
+            }
+        }
+        if let Some(old) = source {
+            let record = matches.entry(old.clone()).or_default();
+            if !record.iter().any(|(path, _)| path == &new) {
+                record.push((new, hash.to_hex().to_string()));
+            }
         }
     }
     Ok(matches
         .into_iter()
-        .filter_map(|(old_path, mut new_paths)| {
-            if new_paths.len() == 1 {
-                new_paths
-                    .pop()
-                    .map(|(new_path, hash)| (old_path, new_path, hash))
+        .filter_map(|(old, mut destinations)| {
+            if destinations.len() == 1 {
+                destinations.pop().map(|(new, hash)| (old, new, hash))
             } else {
                 None
             }
         })
         .collect())
+}
+
+// Only allow the checkout's line-ending conversion. Revalidation still uses the raw hash.
+fn git_normalizes_crlf(root: &Path, path: &str) -> Result<bool> {
+    let attrs = git(root, &["check-attr", "-z", "text", "eol", "--", path])?;
+    let fields = records(&attrs).collect::<Vec<_>>();
+    let [_, b"text", text, _, b"eol", eol] = fields.as_slice() else {
+        return Ok(false);
+    };
+    if *text == b"unset" {
+        return Ok(false);
+    }
+    if matches!(*text, b"set" | b"auto") || matches!(*eol, b"crlf" | b"lf") {
+        return Ok(true);
+    }
+    let config = output(root, &["config", "--get", "core.autocrlf"])?;
+    let value = String::from_utf8_lossy(&config.stdout);
+    Ok(config.status.success()
+        && matches!(value.trim().to_ascii_lowercase().as_str(), "true" | "input"))
 }

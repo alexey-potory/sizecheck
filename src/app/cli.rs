@@ -1,11 +1,19 @@
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use clap::{Args, Parser, Subcommand, ValueEnum, error::ErrorKind};
 use serde_json::{Value, json};
 
-use super::{invoke, mcp, root};
+use super::{
+    Caller, invoke, mcp,
+    request::{
+        ApprovalItem, ApprovalRequest, CheckRequest, ListRequest, Request, ReviewRequest,
+        path_scope,
+    },
+    root,
+};
+use crate::features::files::Scope;
 
 mod output;
 
@@ -146,95 +154,131 @@ pub async fn run() -> Result<u8> {
         return Ok(0);
     }
 
-    let (tool, args, strict) = cli.command.request(&root)?;
-    let result = invoke_cli(&root, tool, args, cli.json)?;
+    let (mut request, strict) = cli.command.request()?;
+    let result = invoke_cli(&root, &mut request, cli.json)?;
     if cli.json {
         println!("{}", serde_json::to_string_pretty(&result)?);
     } else {
-        output::print(tool, &result)?;
+        output::print(&request, &result)?;
     }
     Ok(exit_status(&result, strict))
 }
 
 impl Command {
-    fn request(self, root: &Path) -> Result<(&'static str, Value, bool)> {
-        let (tool, args) = match self {
+    fn request(self) -> Result<(Request, bool)> {
+        let request = match self {
             Self::Check(args) => {
                 let scope = if args.staged {
-                    "staged"
+                    Scope::Staged
                 } else if args.changed {
-                    "changed"
+                    Scope::Changed
                 } else if args.paths.is_empty() {
-                    "project"
+                    Scope::Project
                 } else {
-                    "paths"
+                    path_scope(args.paths)?
                 };
-                let request = json!({
-                    "scope": scope, "paths": args.paths, "no_cache": args.no_cache,
-                    "read_only": args.read_only || args.staged, "limit": args.limit,
-                    "offset": args.offset, "summary_only": args.summary_only,
+                let request = Request::Check(CheckRequest {
+                    scope,
+                    no_cache: args.no_cache,
+                    read_only: args.read_only,
+                    limit: args.limit.unwrap_or(CheckRequest::default().limit),
+                    offset: args.offset.unwrap_or_default(),
+                    summary_only: args.summary_only,
                 });
-                return Ok(("check", request, args.strict));
+                return Ok((request, args.strict));
             }
-            Self::Explain { path } => ("explain", json!({ "path": path })),
-            Self::Approve(args) => ("approve", args.request(root)?),
-            Self::Revoke { path } => ("revoke", json!({ "path": path })),
+            Self::Explain { path } => Request::Explain {
+                path: required(path, "path")?,
+            },
+            Self::Approve(args) => Request::Approve(args.request()?),
+            Self::Revoke { path } => Request::Revoke {
+                path: required(path, "path")?,
+            },
             Self::ListApprovals {
                 origin,
                 min_lines,
                 max_lines,
-            } => (
-                "list_approvals",
-                json!({ "origin": origin, "min_lines": min_lines, "max_lines": max_lines }),
-            ),
-            Self::Doctor => ("doctor", json!({})),
-            Self::Init { codex } => ("init", json!({ "codex": codex })),
-            Self::Baseline { replace } => ("baseline", json!({ "replace": replace })),
+            } => Request::ListApprovals(ListRequest::new(origin, min_lines, max_lines)?),
+            Self::Doctor => Request::Doctor,
+            Self::Init { codex } => Request::Init {
+                codex,
+                confirmed: false,
+            },
+            Self::Baseline { replace } => Request::Baseline {
+                replace,
+                confirmed: false,
+            },
             Self::Setup {
                 client: Client::Codex,
                 global,
                 dry_run,
-            } => (
-                "setup",
-                json!({ "client": "codex", "global": global, "dry_run": dry_run }),
-            ),
+            } => Request::Setup {
+                global,
+                dry_run,
+                confirmed: false,
+            },
             Self::Unsetup {
                 client: Client::Codex,
                 global,
-            } => ("unsetup", json!({ "client": "codex", "global": global })),
+            } => Request::Unsetup { global },
             Self::Serve => unreachable!("serve has a separate entry point"),
         };
-        Ok((tool, args, false))
+        Ok((request, false))
     }
 }
 
 impl ApproveArgs {
-    fn request(self, root: &Path) -> Result<Value> {
+    fn request(self) -> Result<ApprovalRequest> {
         if let Some(path) = self.batch {
             let contents = std::fs::read(&path)
                 .with_context(|| format!("Cannot read batch file '{}'", path.display()))?;
             let reviews: Vec<Value> = serde_json::from_slice(&contents)
                 .with_context(|| format!("Cannot parse batch file '{}'", path.display()))?;
-            return Ok(json!({ "reviews": reviews }));
+            ensure!(!reviews.is_empty(), "Provide at least one review.");
+            let items = reviews
+                .into_iter()
+                .map(|value| {
+                    let review_id = value
+                        .get("review_id")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned);
+                    match ReviewRequest::from_item(value) {
+                        Ok(review) => ApprovalItem::Review(review),
+                        Err(error) => ApprovalItem::Invalid {
+                            review_id,
+                            message: format!("Invalid approval batch item. {error}"),
+                        },
+                    }
+                })
+                .collect();
+            return Ok(ApprovalRequest::Batch(items));
         }
 
-        let review_id = if let Some(path) = self.path {
-            let explanation = invoke(root, "explain", json!({ "path": path }), false)?;
-            explanation["review_id"]
-                .as_str()
-                .map(str::to_owned)
-                .with_context(|| {
-                    format!("No pending size review for '{path}'. Check the file first.")
-                })?
-        } else {
-            self.review_id.context("Provide a file or a review ID")?
-        };
-        Ok(json!({ "review_id": review_id, "reason": self.reason }))
+        let reason = required(
+            self.reason.context("Provide an approval reason.")?,
+            "reason",
+        )?;
+        if let Some(path) = self.path {
+            return Ok(ApprovalRequest::Path {
+                path: required(path, "path")?,
+                reason,
+            });
+        }
+        let review_id = required(
+            self.review_id.context("Provide a file or a review ID.")?,
+            "review_id",
+        )?;
+        Ok(ApprovalRequest::Review(ReviewRequest { review_id, reason }))
     }
 }
 
-fn invoke_cli(root: &Path, tool: &str, mut args: Value, json_output: bool) -> Result<Value> {
-    let result = invoke(root, tool, args.clone(), false)?;
+fn required(value: String, name: &str) -> Result<String> {
+    ensure!(!value.trim().is_empty(), "Provide a nonempty '{name}'.");
+    Ok(value)
+}
+
+fn invoke_cli(root: &Path, request: &mut Request, json_output: bool) -> Result<Value> {
+    let result = invoke(root, request, Caller::Cli)?;
     if result["status"] != "confirmation_required" || json_output || !io::stdin().is_terminal() {
         return Ok(result);
     }
@@ -256,8 +300,13 @@ fn invoke_cli(root: &Path, tool: &str, mut args: Value, json_output: bool) -> Re
         .read_line(&mut answer)
         .context("Cannot read confirmation")?;
     if matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
-        args["confirmed"] = json!(true);
-        return invoke(root, tool, args, false);
+        match request {
+            Request::Init { confirmed, .. }
+            | Request::Baseline { confirmed, .. }
+            | Request::Setup { confirmed, .. } => *confirmed = true,
+            _ => unreachable!("only initialization, baseline, and setup may ask for confirmation"),
+        }
+        return invoke(root, request, Caller::Cli);
     }
     Ok(json!({ "status": "cancelled", "message": "No changes applied." }))
 }
@@ -273,14 +322,6 @@ fn exit_status(result: &Value, strict: bool) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn staged_scope_is_read_only() {
-        let cli = Cli::try_parse_from(["sizecheck", "check", "--staged"]).unwrap();
-        let (_, args, _) = cli.command.request(Path::new(".")).unwrap();
-        assert_eq!(args["scope"], "staged");
-        assert_eq!(args["read_only"], true);
-    }
 
     #[test]
     fn strict_mode_distinguishes_findings_from_incomplete_checks() {

@@ -18,6 +18,8 @@ Resolve each eligible path in this order. Stop at the first match.
 
 The default review threshold is 300 lines of code. Count test code, imports, attributes, standalone braces, and code with trailing comments. Skip blank and whitespace-only lines, comment-only lines including documentation comments, and lines containing only parts of a block comment.
 
+Code after a closing block comment counts on the same line. Whitespace-only lines stay blank inside multiline literals, including lines containing only Unicode spaces. The counter uses lexical rules for C, C++, C#, Go, Java, JavaScript, TypeScript, JSX, TSX and Rust. It recognizes common literal forms but does not parse the full language grammar. For example, unusual JavaScript contexts can make regular expressions hard to distinguish from division. Other supported formats use Tokei, with notebook counts based on cell contents.
+
 For example, with a default of 300, an `rs` threshold of 350, glob rules `src/**` at 400 and then `src/tests/**` at 600, and an exact rule for `src/tests/parser.rs` at 800, the parser gets 800. Its sibling `src/tests/storage.rs` gets 600. An ignored path stays excluded even if an exact rule matches.
 
 ## Reviewing growth
